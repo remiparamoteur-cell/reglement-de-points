@@ -1,0 +1,18 @@
+{
+  "name": "Règlement de Points",
+  "short_name": "Règlement",
+  "description": "Zéro mauvaise foi, 100 % archives",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1e1145",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
