@@ -362,8 +362,8 @@ notify pgrst, 'reload schema';`;
         rulesNote: 'En cours de partie : Route terminée = 1 pt/tuile • Ville terminée = 2 pts/tuile + 2 pts/blason • Abbaye terminée = 9 pts. Décompte final : Route incomplète = 1 pt/tuile • Ville incomplète = 1 pt/tuile + 1 pt/blason • Abbaye incomplète = 1 pt/tuile (1 à 8) • Prés/Paysans = 3 pts par ville terminée adjacente.',
         photo: null,
         photoPos: { x: 50, y: 50, zoom: 1 }
-      }
-    ],},
+      
+    },
       {
         id: 'skullking',
         name: 'Skull King',
@@ -379,7 +379,7 @@ notify pgrst, 'reload schema';`;
         photoPos: { x: 50, y: 50, zoom: 1 }
       }
     ];
-;
+
 
     // =========================================================================
     // 2. ÉTAT LOCAL & PERSISTANCE HORS-LIGNE
@@ -396,7 +396,9 @@ notify pgrst, 'reload schema';`;
       statsFilterGameId: 'all',
       historyFilterGameId: 'all',
       historyFilterPlayerId: 'all',
-      expandedMatchId: null
+      expandedMatchId: null,
+      liveSession: null,
+      myLivePlayerId: (function() { try { return sessionStorage.getItem('rdp_my_pid') || 'all'; } catch(e) { return 'all'; } })()
     };
 
     const cloud = {
@@ -577,6 +579,7 @@ notify pgrst, 'reload schema';`;
           .on('postgres_changes', { event: '*', schema: 'public', table: 'st_players', filter }, () => pullFromCloud(false))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'st_games', filter }, () => pullFromCloud(false))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'st_matches', filter }, () => pullFromCloud(false))
+.on('postgres_changes', { event: '*', schema: 'public', table: 'st_live', filter }, () => pullLiveRoom())
           .subscribe();
       } catch (err) {
         console.warn('Realtime ignoré:', err);
@@ -649,6 +652,7 @@ notify pgrst, 'reload schema';`;
         cloud.status = 'connected';
         updateCloudPill();
         render();
+await pullLiveRoom();
         if (notify) showToast('Synchronisation réussie !', 'success');
       } catch (err) {
         console.error('Erreur pullFromCloud:', err);
@@ -722,7 +726,290 @@ notify pgrst, 'reload schema';`;
         showToast(`Échec de l'envoi : ${cloud.errorMessage}`, 'error');
       }
     }
+// =========================================================================
+    // 3B. MODE MULTI-TÉLÉPHONES EN SIMULTANÉ (st_live)
+    // =========================================================================
+    async function publishLiveMatchMeta(status = 'active') {
+      if (!cloud.client || !state.activeMatch) return;
+      const m = state.activeMatch;
+      if (!m.liveId) m.liveId = generateId('live');
+      const payload = {
+        liveId: m.liveId,
+        status,
+        game: m.game,
+        players: m.players,
+        rounds: m.rounds,
+        updatedAt: Date.now()
+      };
+      try {
+        await cloud.client.from('st_live').upsert({
+          room_id: cloud.roomId,
+          id: 'match_meta',
+          data: payload,
+          updated_at: new Date().toISOString()
+        });
+      } catch (err) {
+        console.warn('publishLiveMatchMeta échoué:', err);
+      }
+    }
 
+    async function clearLiveMatch(status = 'finished') {
+      if (!cloud.client) return;
+      try {
+        const meta = state.activeMatch
+          ? { liveId: state.activeMatch.liveId, status, game: state.activeMatch.game, players: state.activeMatch.players, rounds: state.activeMatch.rounds, updatedAt: Date.now() }
+          : { liveId: null, status, updatedAt: Date.now() };
+        await cloud.client.from('st_live').upsert({
+          room_id: cloud.roomId,
+          id: 'match_meta',
+          data: meta,
+          updated_at: new Date().toISOString()
+        });
+      } catch (err) {
+        console.warn('clearLiveMatch échoué:', err);
+      }
+    }
+
+    function getPlayerDraftSlice(m, pid) {
+      const t = m.game.type;
+      if (t === 'qwirkle') return m.qwirkleDraft?.[pid] || { points: 0, qwirkleCount: 0, endBonus: false };
+      if (t === 'flip7') return m.flip7Draft?.[pid] || { cards: [], x2: false, mods: [], bust: false, manualMode: false, directScore: '' };
+      if (t === 'skyjo') return { score: m.skyjoDraft?.scores?.[pid] ?? '', isFinisher: m.skyjoDraft?.finisherId === pid };
+      if (t === 'skullking') return m.skullKingDraft?.[pid] || { bid: 0, won: 0, bonus: 0 };
+      return { score: m.customDraft?.scores?.[pid] ?? '' };
+    }
+
+    function applyPlayerDraftSlice(m, pid, slice) {
+      if (!slice) return;
+      const t = m.game.type;
+      if (t === 'qwirkle' && m.qwirkleDraft) m.qwirkleDraft[pid] = { ...slice };
+      else if (t === 'flip7' && m.flip7Draft) m.flip7Draft[pid] = { ...slice };
+      else if (t === 'skyjo' && m.skyjoDraft) {
+        m.skyjoDraft.scores[pid] = slice.score ?? '';
+        if (slice.isFinisher) m.skyjoDraft.finisherId = pid;
+      } else if (t === 'skullking' && m.skullKingDraft) {
+        m.skullKingDraft[pid] = { ...slice };
+      } else if (m.customDraft) {
+        m.customDraft.scores[pid] = slice.score ?? '';
+      }
+    }
+
+    async function pushMyLiveEntry(pid) {
+      const m = state.activeMatch;
+      if (!m || !pid || pid === 'all') {
+        showToast('Sélectionnez d’abord votre nom dans "Qui es-tu ?".', 'warning');
+        return;
+      }
+      if (!cloud.client) {
+        showToast('Mode local : connectez Supabase pour synchroniser.', 'warning');
+        return;
+      }
+      if (!m.liveId) await publishLiveMatchMeta('active');
+      const roundNum = m.rounds.length + 1;
+      const entryId = `entry_${m.liveId}_r${roundNum}_${pid}`;
+      const payload = {
+        liveId: m.liveId,
+        round: roundNum,
+        playerId: pid,
+        slice: getPlayerDraftSlice(m, pid),
+        ready: true,
+        updatedAt: Date.now()
+      };
+      try {
+        await cloud.client.from('st_live').upsert({
+          room_id: cloud.roomId,
+          id: entryId,
+          data: payload,
+          updated_at: new Date().toISOString()
+        });
+        if (!m.liveReady) m.liveReady = {};
+        m.liveReady[pid] = true;
+        saveState();
+        render();
+        const p = m.players.find(x => x.id === pid);
+        showToast(`Score de ${p?.name || 'joueur'} envoyé à la table !`, 'success');
+      } catch (err) {
+        showToast('Erreur envoi du score en direct.', 'error');
+      }
+    }
+
+    async function pullLiveRoom() {
+      if (!cloud.client) return;
+      try {
+        const { data, error } = await cloud.client
+          .from('st_live')
+          .select('id, data')
+          .eq('room_id', cloud.roomId);
+        if (error || !Array.isArray(data)) return;
+
+        const metaRow = data.find(r => r.id === 'match_meta');
+        const meta = metaRow?.data || null;
+
+        if (!meta || meta.status !== 'active' || !meta.liveId) {
+          state.liveSession = null;
+          if (state.activeMatch?.liveId && meta?.liveId === state.activeMatch.liveId && meta?.status === 'finished') {
+            state.activeMatch = null;
+            saveState();
+            showToast('Partie clôturée ! Historique mis à jour.', 'info');
+            navigate('history');
+            return;
+          }
+          if (state.view !== 'match') render();
+          return;
+        }
+
+        state.liveSession = meta;
+        const m = state.activeMatch;
+
+        if (m && m.liveId === meta.liveId) {
+          const prevRounds = m.rounds.length;
+          if (Array.isArray(meta.rounds) && meta.rounds.length !== prevRounds) {
+            m.rounds = meta.rounds;
+            if (m.game.type !== 'carcassonne') {
+              m.qwirkleDraft = initQwirkleRoundDraft(m.players);
+              m.flip7Draft = initFlip7Draft(m.players);
+              m.skyjoDraft = initSkyjoDraft(m.players);
+              m.skullKingDraft = initSkullKingDraft(m.players);
+              m.customDraft = initCustomDraft(m.players);
+              m.liveReady = {};
+            }
+          }
+
+          const roundNum = m.rounds.length + 1;
+          const prefix = `entry_${meta.liveId}_r${roundNum}_`;
+          const isTyping = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+          if (!m.liveReady) m.liveReady = {};
+
+          data.filter(r => r.id.startsWith(prefix)).forEach(r => {
+            const entry = r.data;
+            if (!entry || !entry.playerId) return;
+            // Ne jamais écraser sa propre saisie en cours de frappe
+            if (isTyping && entry.playerId === state.myLivePlayerId) return;
+            applyPlayerDraftSlice(m, entry.playerId, entry.slice);
+            m.liveReady[entry.playerId] = true;
+          });
+
+          saveState();
+          if (isTyping) {
+            updateLiveReadyBadgesInPlace();
+          } else {
+            render();
+          }
+        } else {
+          render();
+        }
+      } catch (err) {
+        console.warn('pullLiveRoom ignoré:', err);
+      }
+    }
+
+    async function joinLiveSession() {
+      const meta = state.liveSession;
+      if (!meta || meta.status !== 'active') return;
+      state.activeMatch = {
+        liveId: meta.liveId,
+        liveReady: {},
+        game: JSON.parse(JSON.stringify(meta.game)),
+        players: JSON.parse(JSON.stringify(meta.players)),
+        rounds: JSON.parse(JSON.stringify(meta.rounds || [])),
+        showRules: false,
+        qwirkleDraft: initQwirkleRoundDraft(meta.players),
+        flip7Draft: initFlip7Draft(meta.players),
+        flip7ExpandedPid: meta.players[0]?.id || null,
+        skyjoDraft: initSkyjoDraft(meta.players),
+        skullKingDraft: initSkullKingDraft(meta.players),
+        customDraft: initCustomDraft(meta.players),
+        carcassonneDraft: initCarcassonneDraft(meta.players)
+      };
+      saveState();
+      await pullLiveRoom();
+      navigate('match');
+      showToast(`Vous avez rejoint la partie de ${meta.game.name} !`, 'success');
+    }
+
+    function setMyLivePlayer(pid) {
+      state.myLivePlayerId = pid;
+      try { sessionStorage.setItem('rdp_my_pid', pid); } catch (e) {}
+      if (state.activeMatch?.game?.type === 'flip7' && pid !== 'all') {
+        state.activeMatch.flip7ExpandedPid = pid;
+      }
+      if (state.activeMatch?.game?.type === 'carcassonne' && pid !== 'all') {
+        state.activeMatch.carcassonneDraft.activePid = pid;
+      }
+      render();
+    }
+
+    function updateLiveReadyBadgesInPlace() {
+      const m = state.activeMatch;
+      if (!m) return;
+      m.players.forEach(p => {
+        const el = document.getElementById(`live-ready-${p.id}`);
+        if (!el) return;
+        const ok = Boolean(m.liveReady?.[p.id]);
+        el.textContent = ok ? '✅' : '⏳';
+      });
+    }
+
+    function renderLiveJoinBanner() {
+      const meta = state.liveSession;
+      if (!meta || meta.status !== 'active' || state.view === 'match') return '';
+      if (state.activeMatch && state.activeMatch.liveId === meta.liveId) return '';
+      return `
+        <div class="mb-5 bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 text-white rounded-2xl p-3.5 shadow-md flex flex-wrap items-center justify-between gap-3 animate-pop">
+          <div class="flex items-center gap-3">
+            <span class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center text-lg">📡</span>
+            <div>
+              <p class="text-[11px] font-extrabold uppercase tracking-wider text-indigo-100">Partie en direct dans « ${escapeHtml(cloud.roomId)} »</p>
+              <p class="text-sm font-extrabold">${escapeHtml(meta.game.name)} • ${meta.players.length} joueurs • Manche ${(meta.rounds?.length || 0) + 1}</p>
+            </div>
+          </div>
+          <button onclick="joinLiveSession()" class="px-4 py-2 rounded-xl bg-white text-indigo-700 font-extrabold text-xs shadow-sm hover:bg-indigo-50 transition">
+            Rejoindre sur mon tél →
+          </button>
+        </div>
+      `;
+    }
+
+    function renderLiveMultiBar(m) {
+      if (cloud.status !== 'connected') return '';
+      const myPid = state.myLivePlayerId;
+      const myPlayer = m.players.find(p => p.id === myPid);
+      const isCarc = m.game.type === 'carcassonne';
+      const readyCount = m.players.filter(p => m.liveReady?.[p.id]).length;
+
+      return `
+        <div class="bg-indigo-50/90 border border-indigo-200 rounded-2xl p-3.5 space-y-3">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <span class="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">📡 Saisie multi-téléphones — Qui es-tu ?</span>
+            ${!isCarc ? `<span class="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200">${readyCount}/${m.players.length} prêt${readyCount > 1 ? 's' : ''}</span>` : `<span class="text-[11px] font-bold text-emerald-700">Synchro auto activée</span>`}
+          </div>
+
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" onclick="setMyLivePlayer('all')" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition ${
+              myPid === 'all' ? 'bg-indigo-600 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-indigo-50'
+            }">👑 Tous (Hôte)</button>
+            ${m.players.map(p => {
+              const isMe = myPid === p.id;
+              const isReady = Boolean(m.liveReady?.[p.id]);
+              return `
+                <button type="button" onclick="setMyLivePlayer('${p.id}')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold transition ${
+                  isMe ? 'bg-indigo-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-indigo-50'
+                }">
+                  <span>${escapeHtml(p.name)}</span>
+                  ${!isCarc ? `<span id="live-ready-${p.id}">${isReady ? '✅' : '⏳'}</span>` : ''}
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          ${!isCarc && myPlayer ? `
+            <button type="button" onclick="pushMyLiveEntry('${myPlayer.id}')" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-sm transition">
+              📡 Envoyer le score de ${escapeHtml(myPlayer.name)} à la table
+            </button>
+          ` : ''}
+        </div>
+      `;
+    }
     // =========================================================================
     // 4. UTILITAIRES (ID, ESCAPE, COMPRESSION IMAGE, CLIPBOARD, TOAST, MODAL)
     // =========================================================================
@@ -1167,9 +1454,10 @@ if (game.type === 'skullking') {
     }
 
     function renderResumeBanner() {
-      if (!state.activeMatch || state.view === 'match') return '';
+      const liveBanner = renderLiveJoinBanner();
+      if (!state.activeMatch || state.view === 'match') return liveBanner;
       const m = state.activeMatch;
-      return `
+      return liveBanner + ` 
         <div class="mb-5 bg-gradient-to-r from-emerald-600 to-teal-600 text-white rounded-2xl p-3.5 shadow-md shadow-emerald-200/60 flex flex-wrap items-center justify-between gap-3 animate-pop">
           <div class="flex items-center gap-3">
             <span class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center text-lg">▶️</span>
@@ -1196,6 +1484,7 @@ if (game.type === 'skullking') {
         'Les scores non enregistrés de cette partie seront perdus.',
         'Abandonner',
         () => {
+          clearLiveMatch('finished');
           state.activeMatch = null;
           saveState();
           render();
@@ -2145,6 +2434,8 @@ function initSkullKingDraft(players) {
         return;
       }
       state.activeMatch = {
+        liveId: generateId('live'),
+        liveReady: {},
         game: JSON.parse(JSON.stringify(game)),
         players: JSON.parse(JSON.stringify(players)),
         rounds: [],
@@ -2158,6 +2449,7 @@ function initSkullKingDraft(players) {
         skullKingDraft: initSkullKingDraft(players)
       };
       saveState();
+      publishLiveMatchMeta('active');
       navigate('match');
     }
 
@@ -2194,7 +2486,7 @@ function initSkullKingDraft(players) {
       return `
         <div class="animate-float space-y-5 pb-12">
           ${renderStepper(3)}
-
+${renderLiveMultiBar(m)}
           <div class="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-sm flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <div class="w-12 h-12 rounded-2xl overflow-hidden border border-slate-200 shrink-0">${renderGameCover(m.game, 'h-12')}</div>
@@ -2362,7 +2654,10 @@ function initSkullKingDraft(players) {
       });
       m.rounds.push({ number: m.rounds.length + 1, scores, meta: { qwirkles, endBonusPid } });
       m.qwirkleDraft = initQwirkleRoundDraft(m.players);
-      saveState(); render();
+      if (m.liveReady) m.liveReady = {};
+      saveState();
+      publishLiveMatchMeta('active');
+      render();
       showToast(`Manche ${m.rounds.length} enregistrée !`, 'success');
     }
 
@@ -2526,7 +2821,10 @@ function initSkullKingDraft(players) {
       m.rounds.push({ number: m.rounds.length + 1, scores, meta: { busts, flip7s } });
       m.flip7Draft = initFlip7Draft(m.players);
       m.flip7ExpandedPid = m.players[0]?.id || null;
-      saveState(); render();
+      if (m.liveReady) m.liveReady = {};
+      saveState();
+      publishLiveMatchMeta('active');
+      render();
       showToast(`Manche ${m.rounds.length} enregistrée !`, 'success');
     }
 
@@ -2679,7 +2977,10 @@ function initSkullKingDraft(players) {
         meta: { finisherId: m.skyjoDraft.finisherId, doubled: analysis.shouldDouble }
       });
       m.skyjoDraft = initSkyjoDraft(m.players);
-      saveState(); render();
+      if (m.liveReady) m.liveReady = {};
+      saveState();
+      publishLiveMatchMeta('active');
+      render();
       showToast(`Manche ${m.rounds.length} enregistrée !`, 'success');
     }
 
@@ -2842,7 +3143,10 @@ function initSkullKingDraft(players) {
         scores,
         meta: { playerId: pid, playerName: p.name, label, category, points: pts, fieldPts }
       });
-      saveState(); render();
+      if (m.liveReady) m.liveReady = {};
+      saveState();
+      publishLiveMatchMeta('active');
+      render();
       showToast(`${p.name} : +${pts} pts (${label})`, 'success');
     }
 
@@ -3152,7 +3456,10 @@ function initSkullKingDraft(players) {
       });
       m.rounds.push({ number: m.rounds.length + 1, scores, meta: {} });
       m.customDraft = initCustomDraft(m.players);
-      saveState(); render();
+      if (m.liveReady) m.liveReady = {};
+      saveState();
+      publishLiveMatchMeta('active');
+      render();
       showToast(`Manche ${m.rounds.length} enregistrée !`, 'success');
     }
 
@@ -3241,17 +3548,25 @@ return out;
       if (!m) return;
       m.rounds.splice(roundIdx, 1);
       m.rounds.forEach((r, i) => { r.number = i + 1; });
-      saveState(); render();
+      if (m.liveReady) m.liveReady = {};
+      saveState();
+      publishLiveMatchMeta('active');
+      render();
       showToast('Manche supprimée.', 'info');
     }
 
     function toggleMatchRules() { state.activeMatch.showRules = !state.activeMatch.showRules; render(); }
 
     function finishAndSaveMatch() {
-      const extraMeta = { qwirkles: {}, busts: {}, flip7s: {}, skyjoDoubles: {}, carcFields: {}, skExactBids: {}, skBonuses: {} };
+      const m = state.activeMatch;
+      if (!m) return;
+      if (m.rounds.length === 0) {
+        confirmAbandonMatch();
+        return;
+      }
 
       const ranking = getSortedRanking(m);
-      const extraMeta = { qwirkles: {}, busts: {}, flip7s: {}, skyjoDoubles: {}, carcFields: {} };
+      const extraMeta = { qwirkles: {}, busts: {}, flip7s: {}, skyjoDoubles: {}, carcFields: {}, skExactBids: {}, skBonuses: {} };
 
       m.rounds.forEach(r => {
         if (!r.meta) return;
@@ -3303,6 +3618,7 @@ return out;
       };
 
       state.matches.unshift(matchRecord);
+      clearLiveMatch('finished');
       state.activeMatch = null;
       saveState();
       cloudUpsert('st_matches', matchRecord.id, matchRecord);
@@ -3382,6 +3698,8 @@ return out;
             skyjoDoubles: 0,
             carcWins: 0,
             carcFields: 0,
+            skExactBids: 0,
+            skBonuses: 0,
             currentStreak: 0,
             maxStreak: 0
           });
@@ -3497,8 +3815,8 @@ const pirateCaptain = topBy(p => p.skExactBids, 1);
         bustKing && { icon: '💥', title: 'Roi du Bust', who: bustKing.name, detail: `${bustKing.busts} Bust${bustKing.busts > 1 ? 's' : ''} subis`, tone: 'from-red-50 to-rose-50 border-red-200' },
         skyjoVictim && { icon: '😱', title: 'Doublé au Skyjo', who: skyjoVictim.name, detail: `Doublé ${skyjoVictim.skyjoDoubles}× au Skyjo`, tone: 'from-sky-50 to-cyan-50 border-sky-200' },
         carcLord && { icon: '🏰', title: 'Seigneur de Carcassonne', who: carcLord.name, detail: `${carcLord.carcWins} victoire${carcLord.carcWins > 1 ? 's' : ''}`, tone: 'from-emerald-50 to-teal-50 border-emerald-200' },
-        peasantKing && { icon: '🌾', title: 'Roi des Paysans', who: peasantKing.name, detail: `${peasantKing.carcFields} pts de prés`, tone: 'from-lime-50 to-emerald-50 border-lime-200' }
-pirateCaptain && { icon: '🏴‍☠️', title: 'Capitaine Pirate', who: pirateCaptain.name, detail: `${pirateCaptain.skExactBids} paris exacts`, tone: 'from-purple-50 to-indigo-50 border-purple-200' },
+        peasantKing && { icon: '🌾', title: 'Roi des Paysans', who: peasantKing.name, detail: `${peasantKing.carcFields} pts de prés`, tone: 'from-lime-50 to-emerald-50 border-lime-200' },
+        pirateCaptain && { icon: '🏴‍☠️',title: 'Capitaine Pirate', who: pirateCaptain.name, detail: `${pirateCaptain.skExactBids} paris exacts`, tone: 'from-purple-50 to-indigo-50 border-purple-200' },
         bountyHunter && { icon: '💰', title: 'Chasseur de Primes', who: bountyHunter.name, detail: `+${bountyHunter.skBonuses} pts de bonus`, tone: 'from-amber-50 to-yellow-50 border-amber-200' }
       ].filter(Boolean);
 
