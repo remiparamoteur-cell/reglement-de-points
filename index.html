@@ -143,6 +143,9 @@
   <!-- ==================== MODAL ROOT ==================== -->
   <div id="modal-root" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm overflow-y-auto"></div>
 
+  <!-- ==================== LIVE CAMERA OVERLAY ==================== -->
+  <div id="camera-overlay" class="hidden fixed inset-0 z-[60] bg-slate-950/95 backdrop-blur-md flex flex-col items-center justify-between p-4 sm:p-6"></div>
+
   <!-- ==================== TOAST ROOT ==================== -->
   <div id="toast-root" class="fixed top-20 right-4 left-4 md:left-auto md:w-96 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
@@ -185,24 +188,30 @@ create table if not exists st_matches (
   primary key (room_id, id)
 );
 
+-- Permissions API pour le rôle public (anon)
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on table public.st_players, public.st_games, public.st_matches to anon, authenticated;
+
 -- Politiques d'accès (RLS)
 alter table st_players enable row level security;
 alter table st_games enable row level security;
 alter table st_matches enable row level security;
 
 drop policy if exists "st_players_all" on st_players;
-create policy "st_players_all" on st_players for all using (true) with check (true);
+create policy "st_players_all" on st_players for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists "st_games_all" on st_games;
-create policy "st_games_all" on st_games for all using (true) with check (true);
+create policy "st_games_all" on st_games for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists "st_matches_all" on st_matches;
-create policy "st_matches_all" on st_matches for all using (true) with check (true);
+create policy "st_matches_all" on st_matches for all to anon, authenticated using (true) with check (true);
 
 -- Synchronisation temps réel
 do $$ begin alter publication supabase_realtime add table st_players; exception when duplicate_object then null; end $$;
 do $$ begin alter publication supabase_realtime add table st_games; exception when duplicate_object then null; end $$;
-do $$ begin alter publication supabase_realtime add table st_matches; exception when duplicate_object then null; end $$;`;
+do $$ begin alter publication supabase_realtime add table st_matches; exception when duplicate_object then null; end $$;
+
+notify pgrst, 'reload schema';`;
 
     function sanitizeSupabaseUrl(rawUrl) {
       if (!rawUrl) return '';
@@ -261,24 +270,6 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
       const logoFallback = document.getElementById('header-logo-fallback');
       if (logoFallback) logoFallback.innerHTML = getBrandLogoSvg('w-11 h-11');
 
-      try {
-        const manifest = {
-          name: 'Règlement de Points',
-          short_name: 'Règlement',
-          description: 'Zéro mauvaise foi, 100 % archives — Compteur de scores pour soirées jeux',
-          start_url: './',
-          display: 'standalone',
-          background_color: '#1e1145',
-          theme_color: '#1e1145',
-          icons: [{ src: './icon.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }]
-        };
-        const blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
-        const link = document.createElement('link');
-        link.rel = 'manifest';
-        link.href = URL.createObjectURL(blob);
-        document.head.appendChild(link);
-      } catch (e) {}
-
       const probe = new Image();
       probe.onerror = () => {
         const svgData = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(getBrandLogoSvg(''));
@@ -287,7 +278,7 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
         if (fav) { fav.type = 'image/svg+xml'; fav.href = svgData; }
         if (apple) apple.href = svgData;
       };
-      probe.src = './icon.png';
+      probe.src = './icon.png?v=2';
     }
 
     // =========================================================================
@@ -588,7 +579,16 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
 
         const pMap = new Map(state.players.map(p => [p.id, p]));
         (pRes.data || []).forEach(row => {
-          if (row.data && row.data.id) pMap.set(row.id, row.data);
+          const remote = row.data;
+          if (!remote || !remote.id) return;
+          const local = pMap.get(row.id);
+          if (local && (local.updatedAt || 0) > (remote.updatedAt || 0)) {
+            return;
+          }
+          pMap.set(row.id, {
+            ...remote,
+            photoPos: remote.photoPos || local?.photoPos || { x: 50, y: 50, zoom: 1 }
+          });
         });
         state.players = Array.from(pMap.values()).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 
@@ -597,13 +597,25 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
           const g = row.data;
           if (!g) return;
           if (BUILTIN_GAMES.some(b => b.id === row.id)) {
-            state.gameOverrides[row.id] = {
-              photo: g.photo || null,
-              photoPos: g.photoPos || { x: 50, y: 50, zoom: 1 },
-              rulesNote: g.rulesNote || ''
-            };
+            const localOv = state.gameOverrides[row.id] || {};
+            const localNewer = (localOv.updatedAt || 0) > (g.updatedAt || 0);
+            if (!localNewer) {
+              state.gameOverrides[row.id] = {
+                photo: g.photo !== undefined ? g.photo : (localOv.photo || null),
+                photoPos: g.photoPos || localOv.photoPos || { x: 50, y: 50, zoom: 1 },
+                rulesNote: g.rulesNote !== undefined ? g.rulesNote : (localOv.rulesNote || ''),
+                updatedAt: g.updatedAt || localOv.updatedAt || Date.now()
+              };
+            }
           } else {
-            gMap.set(row.id, g);
+            const localG = gMap.get(row.id);
+            if (localG && (localG.updatedAt || 0) > (g.updatedAt || 0)) {
+              return;
+            }
+            gMap.set(row.id, {
+              ...g,
+              photoPos: g.photoPos || localG?.photoPos || { x: 50, y: 50, zoom: 1 }
+            });
           }
         });
         state.customGames = Array.from(gMap.values());
@@ -730,13 +742,16 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
     }
 
     function getPhotoStyle(pos) {
-      const x = typeof pos?.x === 'number' ? pos.x : 50;
-      const y = typeof pos?.y === 'number' ? pos.y : 50;
-      const zoom = typeof pos?.zoom === 'number' ? pos.zoom : 1;
+      const rawX = Number(pos?.x);
+      const rawY = Number(pos?.y);
+      const rawZ = Number(pos?.zoom);
+      const x = Number.isFinite(rawX) ? rawX : 50;
+      const y = Number.isFinite(rawY) ? rawY : 50;
+      const zoom = Number.isFinite(rawZ) && rawZ >= 1 ? rawZ : 1;
       return `object-position: ${x}% ${y}%; transform: scale(${zoom}); transform-origin: ${x}% ${y}%;`;
     }
 
-    function compressImage(file, maxW = 180, maxH = 180, quality = 0.75, squareCrop = false) {
+    function compressImage(file, maxW = 180, maxH = 180, quality = 0.85, squareCrop = false) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = reject;
@@ -760,12 +775,184 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
               canvas.height = Math.round(img.height * ratio);
               ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
             }
-            resolve(canvas.toDataURL('image/webp', quality));
+            let out = canvas.toDataURL('image/webp', quality);
+            if (!out.startsWith('data:image/webp')) {
+              out = canvas.toDataURL('image/jpeg', quality);
+            }
+            resolve(out);
           };
           img.src = e.target.result;
         };
         reader.readAsDataURL(file);
       });
+    }
+
+    // =========================================================================
+    // 4B. APPAREIL PHOTO EN DIRECT INTÉGRÉ (getUserMedia + FALLBACK NATIF)
+    // =========================================================================
+    let liveCameraStream = null;
+
+    function stopLiveCameraStream() {
+      if (liveCameraStream) {
+        try {
+          liveCameraStream.getTracks().forEach(t => t.stop());
+        } catch (e) {}
+        liveCameraStream = null;
+      }
+    }
+
+    function closeLiveCamera() {
+      stopLiveCameraStream();
+      const overlay = document.getElementById('camera-overlay');
+      if (overlay) {
+        overlay.classList.add('hidden');
+        overlay.innerHTML = '';
+      }
+    }
+
+    function openLiveCamera({ shape = 'circle', defaultFacing = 'environment', onCapture }) {
+      const overlay = document.getElementById('camera-overlay');
+      if (!overlay) return;
+      let facing = defaultFacing;
+      const isCircle = shape === 'circle';
+      const maxW = isCircle ? 600 : 1200;
+      const maxH = isCircle ? 600 : 1600;
+      const quality = isCircle ? 0.86 : 0.88;
+
+      overlay.innerHTML = `
+        <div class="w-full max-w-md flex items-center justify-between text-white">
+          <button type="button" id="cam-flip-btn" class="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-extrabold backdrop-blur-sm transition">
+            🔄 Selfie / Arrière
+          </button>
+          <span class="text-xs font-extrabold uppercase tracking-wider text-indigo-200">${isCircle ? 'Photo joueur' : 'Photo jeu'}</span>
+          <button type="button" id="cam-close-btn" class="w-9 h-9 rounded-full bg-white/15 hover:bg-rose-600 text-white font-bold flex items-center justify-center transition">✕</button>
+        </div>
+
+        <div class="relative w-full max-w-md flex-1 my-4 flex items-center justify-center overflow-hidden rounded-3xl bg-black border border-white/15">
+          <video id="cam-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+
+          <!-- Repère visuel semi-transparent -->
+          <div id="cam-guide" class="pointer-events-none absolute inset-0 flex items-center justify-center">
+            ${isCircle
+              ? `<div class="w-60 h-60 sm:w-72 sm:h-72 rounded-full border-4 border-white/75 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]"></div>`
+              : `<div class="w-[88%] h-52 sm:h-60 rounded-2xl border-4 border-white/75 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]"></div>`
+            }
+          </div>
+
+          <!-- État d'erreur / Fallback natif -->
+          <div id="cam-error-box" class="hidden absolute inset-0 bg-slate-900/95 p-6 flex flex-col items-center justify-center text-center space-y-4">
+            <span class="text-4xl">📷</span>
+            <h4 class="text-base font-extrabold text-white">Appareil photo indisponible</h4>
+            <p id="cam-error-msg" class="text-xs text-slate-300 leading-relaxed max-w-xs"></p>
+            <label class="cursor-pointer px-5 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold shadow-lg transition">
+              📷 Ouvrir l'appareil photo natif
+              <input type="file" id="cam-fallback-input" accept="image/*" capture="environment" class="sr-only" />
+            </label>
+          </div>
+        </div>
+
+        <div class="w-full max-w-md flex flex-col items-center gap-2 pb-2">
+          <button type="button" id="cam-shoot-btn" class="w-16 h-16 rounded-full bg-white text-slate-900 border-4 border-indigo-400 shadow-xl hover:scale-105 active:scale-95 transition flex items-center justify-center text-2xl" title="Prendre la photo">
+            📸
+          </button>
+          <p class="text-[11px] font-bold text-slate-400">Appuyez pour capturer</p>
+        </div>
+      `;
+
+      overlay.classList.remove('hidden');
+
+      const videoEl = document.getElementById('cam-video');
+      const errorBox = document.getElementById('cam-error-box');
+      const errorMsg = document.getElementById('cam-error-msg');
+      const shootBtn = document.getElementById('cam-shoot-btn');
+      const flipBtn = document.getElementById('cam-flip-btn');
+      const fallbackInput = document.getElementById('cam-fallback-input');
+
+      document.getElementById('cam-close-btn').onclick = () => closeLiveCamera();
+
+      function showCameraError(err) {
+        stopLiveCameraStream();
+        let msg = "Vérifiez que l'accès à l'appareil photo est autorisé dans Chrome (icône cadenas/réglages à gauche de l'adresse → Autorisations → Appareil photo) et que le site est ouvert en HTTPS.";
+        if (err?.name === 'NotAllowedError') {
+          msg = "L'accès à la caméra a été refusé. Autorisez l'appareil photo dans les réglages du site sur Chrome/Android, puis réessayez — ou utilisez le bouton natif ci-dessous.";
+        } else if (err?.name === 'NotFoundError') {
+          msg = "Aucune caméra n'a été détectée sur cet appareil. Utilisez le bouton ci-dessous pour choisir ou prendre une photo.";
+        }
+        errorMsg.textContent = msg;
+        errorBox.classList.remove('hidden');
+        shootBtn.disabled = true;
+        shootBtn.classList.add('opacity-40', 'cursor-not-allowed');
+      }
+
+      async function startStream() {
+        stopLiveCameraStream();
+        errorBox.classList.add('hidden');
+        shootBtn.disabled = false;
+        shootBtn.classList.remove('opacity-40', 'cursor-not-allowed');
+
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+          showCameraError({ name: 'NotSupportedError' });
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: facing },
+              width: { ideal: 1280 },
+              height: { ideal: 1280 }
+            },
+            audio: false
+          });
+          liveCameraStream = stream;
+          videoEl.srcObject = stream;
+          videoEl.style.transform = facing === 'user' ? 'scaleX(-1)' : 'none';
+          await videoEl.play().catch(() => {});
+        } catch (err) {
+          showCameraError(err);
+        }
+      }
+
+      flipBtn.onclick = () => {
+        facing = facing === 'environment' ? 'user' : 'environment';
+        startStream();
+      };
+
+      shootBtn.onclick = () => {
+        if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+        const ratio = Math.min(maxW / videoEl.videoWidth, maxH / videoEl.videoHeight, 1);
+        const w = Math.round(videoEl.videoWidth * ratio);
+        const h = Math.round(videoEl.videoHeight * ratio);
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (facing === 'user') {
+          ctx.translate(w, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(videoEl, 0, 0, w, h);
+        let dataUrl = canvas.toDataURL('image/webp', quality);
+        if (!dataUrl.startsWith('data:image/webp')) {
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+        }
+        closeLiveCamera();
+        if (typeof onCapture === 'function') onCapture(dataUrl);
+      };
+
+      fallbackInput.onchange = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const dataUrl = await compressImage(file, maxW, maxH, quality, false);
+          closeLiveCamera();
+          if (typeof onCapture === 'function') onCapture(dataUrl);
+        } catch (err) {
+          showToast('Impossible de lire cette photo.', 'error');
+        }
+        e.target.value = '';
+      };
+
+      startStream();
     }
 
     function copyTextToClipboard(text, successMsg = 'Copié dans le presse-papiers !') {
@@ -860,7 +1047,11 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
       const color = getColorObj(player?.color);
       const initials = (player?.name || '?').trim().slice(0, 2).toUpperCase();
       if (player?.photo) {
-        return `<img src="${player.photo}" alt="${escapeHtml(player.name)}" class="${sizeClass} rounded-full object-cover border-2 border-white shadow-sm shrink-0" />`;
+        const styleAttr = getPhotoStyle(player.photoPos);
+        return `
+          <div class="${sizeClass} rounded-full overflow-hidden border-2 border-white shadow-sm shrink-0 bg-slate-200">
+            <img src="${player.photo}" alt="${escapeHtml(player.name)}" style="${styleAttr}" class="w-full h-full object-cover" />
+          </div>`;
       }
       return `<div class="${sizeClass} ${color.bg} text-white rounded-full font-extrabold flex items-center justify-center border-2 border-white shadow-sm shrink-0">${escapeHtml(initials)}</div>`;
     }
@@ -1084,9 +1275,9 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
       const isBuiltin = Boolean(existing?.isBuiltin);
       let tempPhoto = existing?.photo || null;
       let tempPos = {
-        x: typeof existing?.photoPos?.x === 'number' ? existing.photoPos.x : 50,
-        y: typeof existing?.photoPos?.y === 'number' ? existing.photoPos.y : 50,
-        zoom: typeof existing?.photoPos?.zoom === 'number' ? existing.photoPos.zoom : 1
+        x: Number.isFinite(Number(existing?.photoPos?.x)) ? Number(existing.photoPos.x) : 50,
+        y: Number.isFinite(Number(existing?.photoPos?.y)) ? Number(existing.photoPos.y) : 50,
+        zoom: Number.isFinite(Number(existing?.photoPos?.zoom)) && Number(existing.photoPos.zoom) >= 1 ? Number(existing.photoPos.zoom) : 1
       };
       let tempColor = existing?.color || 'indigo';
       const defaultWebp = isBuiltin ? (LOCAL_WEBP_MAP[existing.id] || null) : null;
@@ -1103,25 +1294,28 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
 
           <!-- Photo du jeu & Recadrage interactif -->
           <div class="space-y-2.5">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between flex-wrap gap-2">
               <label class="block text-xs font-extrabold uppercase tracking-wider text-slate-500">Photo & Cadrage</label>
-              <div class="flex items-center gap-2">
-                <button type="button" onclick="document.getElementById('game-photo-input').click()" class="text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-3 py-1 rounded-lg transition">📷 Importer</button>
+              <div class="flex items-center gap-1.5">
+                <button type="button" id="game-camera-btn" class="text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg transition">📷 Prendre une photo</button>
+                <label class="cursor-pointer text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg transition">
+                  🖼️ Galerie
+                  <input type="file" id="game-photo-input" accept="image/*" class="sr-only" />
+                </label>
                 <button type="button" id="remove-game-photo" class="${tempPhoto ? '' : 'hidden'} text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg transition">Retirer</button>
               </div>
             </div>
 
             <div id="game-photo-stage" class="relative rounded-2xl overflow-hidden border-2 border-dashed border-slate-300 bg-slate-100 h-44 flex items-center justify-center select-none touch-none">
-              <div id="game-photo-empty" class="text-center text-slate-400 cursor-pointer p-4" onclick="document.getElementById('game-photo-input').click()">
+              <label id="game-photo-empty" for="game-photo-input" class="text-center text-slate-400 cursor-pointer p-4">
                 <span class="text-2xl">🖼️</span>
                 <p class="text-xs font-bold mt-1">Cliquer pour importer une photo</p>
-              </div>
+              </label>
               <img id="game-photo-img" alt="Aperçu" class="hidden w-full h-full object-cover cursor-grab active:cursor-grabbing pointer-events-none" />
               <div id="game-photo-hint" class="hidden absolute bottom-2 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full bg-slate-900/70 text-white text-[10px] font-bold pointer-events-none backdrop-blur-sm">
                 ✋ Glisser pour recentrer
               </div>
             </div>
-            <input type="file" id="game-photo-input" accept="image/*" class="hidden" />
 
             <!-- Contrôles de cadrage -->
             <div id="game-photo-controls" class="hidden p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
@@ -1230,6 +1424,15 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
         valZoom.textContent = `${Math.round(tempPos.zoom * 100)}%`;
       }
 
+      function revealLoadedImage() {
+        imgEl.classList.remove('hidden');
+        hintEl.classList.remove('hidden');
+        controlsEl.classList.remove('hidden');
+        emptyEl.classList.add('hidden');
+        stage.classList.remove('border-dashed', 'border-slate-300');
+        applyCropPreview();
+      }
+
       function showPhotoPreview(src) {
         if (!src) {
           imgEl.classList.add('hidden');
@@ -1242,20 +1445,15 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
         imgEl.onerror = () => {
           if (src === defaultWebp) showPhotoPreview(null);
         };
-        imgEl.onload = () => {
-          imgEl.classList.remove('hidden');
-          hintEl.classList.remove('hidden');
-          controlsEl.classList.remove('hidden');
-          emptyEl.classList.add('hidden');
-          stage.classList.remove('border-dashed', 'border-slate-300');
-          applyCropPreview();
-        };
+        imgEl.onload = revealLoadedImage;
         imgEl.src = src;
+        if (imgEl.complete && imgEl.naturalWidth > 0) {
+          revealLoadedImage();
+        }
       }
 
       showPhotoPreview(activePreviewSrc);
 
-      // Glisser au doigt ou à la souris (Pointer Events)
       let dragging = false;
       let startX = 0;
       let startY = 0;
@@ -1299,7 +1497,7 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
       document.getElementById('crop-bottom').onclick = () => { tempPos.y = 100; applyCropPreview(); };
       document.getElementById('crop-reset').onclick = () => { tempPos = { x: 50, y: 50, zoom: 1 }; applyCropPreview(); };
 
-      document.getElementById('game-photo-input').onchange = async (e) => {
+      const handleGameFile = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
@@ -1311,6 +1509,22 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
         } catch (err) {
           showToast('Impossible de charger cette image.', 'error');
         }
+        e.target.value = '';
+      };
+
+      document.getElementById('game-photo-input').onchange = handleGameFile;
+      document.getElementById('game-camera-btn').onclick = () => {
+        openLiveCamera({
+          shape: 'rect',
+          defaultFacing: 'environment',
+          onCapture: (dataUrl) => {
+            tempPhoto = dataUrl;
+            tempPos = { x: 50, y: 50, zoom: 1 };
+            removeBtn.classList.remove('hidden');
+            showPhotoPreview(tempPhoto);
+            showToast('Photo capturée ! Glissez pour recadrer.', 'success');
+          }
+        });
       };
 
       removeBtn.onclick = () => {
@@ -1336,11 +1550,12 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
           y: Math.round(tempPos.y),
           zoom: Math.round(tempPos.zoom * 100) / 100
         };
+        const now = Date.now();
 
         if (isBuiltin) {
-          state.gameOverrides[existing.id] = { photo: tempPhoto, photoPos: savedPos, rulesNote };
+          state.gameOverrides[existing.id] = { photo: tempPhoto, photoPos: savedPos, rulesNote, updatedAt: now };
           saveState();
-          cloudUpsert('st_games', existing.id, { id: existing.id, photo: tempPhoto, photoPos: savedPos, rulesNote });
+          cloudUpsert('st_games', existing.id, { id: existing.id, photo: tempPhoto, photoPos: savedPos, rulesNote, updatedAt: now });
           closeModal();
           render();
           showToast(`${existing.name} mis à jour !`, 'success');
@@ -1362,7 +1577,7 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
         let savedGame;
         if (existing) {
           const target = state.customGames.find(g => g.id === existing.id);
-          Object.assign(target, { name, color: tempColor, winRule, targetScore, allowNegative, quickButtons, rulesNote, photo: tempPhoto, photoPos: savedPos });
+          Object.assign(target, { name, color: tempColor, winRule, targetScore, allowNegative, quickButtons, rulesNote, photo: tempPhoto, photoPos: savedPos, updatedAt: now });
           savedGame = target;
         } else {
           savedGame = {
@@ -1378,7 +1593,8 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
             rulesNote,
             photo: tempPhoto,
             photoPos: savedPos,
-            createdAt: Date.now()
+            createdAt: now,
+            updatedAt: now
           };
           state.customGames.push(savedGame);
         }
@@ -1578,6 +1794,11 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
     function openPlayerModal(playerId = null) {
       const existing = playerId ? getPlayerById(playerId) : null;
       let tempPhoto = existing?.photo || null;
+      let tempPos = {
+        x: Number.isFinite(Number(existing?.photoPos?.x)) ? Number(existing.photoPos.x) : 50,
+        y: Number.isFinite(Number(existing?.photoPos?.y)) ? Number(existing.photoPos.y) : 50,
+        zoom: Number.isFinite(Number(existing?.photoPos?.zoom)) && Number(existing.photoPos.zoom) >= 1 ? Number(existing.photoPos.zoom) : 1
+      };
       let tempColor = existing?.color || ACCENT_COLORS[state.players.length % ACCENT_COLORS.length].id;
 
       openModal(`
@@ -1588,20 +1809,53 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
           </div>
 
           <div class="flex flex-col items-center gap-3">
-            <div id="player-photo-preview" class="cursor-pointer" onclick="document.getElementById('player-photo-input').click()">
-              ${tempPhoto
-                ? `<img src="${tempPhoto}" class="w-24 h-24 rounded-full object-cover border-4 border-indigo-100 shadow-md" />`
-                : `<div class="w-24 h-24 rounded-full bg-slate-100 border-2 border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400">
-                    <span class="text-2xl">📷</span><span class="text-[10px] font-bold mt-1">Photo</span>
-                  </div>`
-              }
+            <div id="player-photo-stage" class="relative w-32 h-32 rounded-full overflow-hidden border-4 border-indigo-100 bg-slate-100 shadow-md flex items-center justify-center select-none touch-none">
+              <label id="player-photo-empty" for="player-photo-input" class="text-center text-slate-400 cursor-pointer p-3">
+                <span class="text-2xl">📷</span>
+                <span class="block text-[10px] font-bold mt-1">Photo</span>
+              </label>
+              <img id="player-photo-img" alt="Aperçu joueur" class="hidden w-full h-full object-cover cursor-grab active:cursor-grabbing pointer-events-none" />
+              <div id="player-photo-hint" class="hidden absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-slate-900/70 text-white text-[9px] font-bold pointer-events-none whitespace-nowrap">
+                ✋ Glisser
+              </div>
             </div>
-            <input type="file" id="player-photo-input" accept="image/*" class="hidden" />
-            <div class="flex items-center gap-2">
-              <button type="button" onclick="document.getElementById('player-photo-input').click()" class="text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 rounded-xl transition">
-                ${tempPhoto ? 'Changer la photo' : 'Importer / Prendre une photo'}
+
+            <div class="flex flex-wrap items-center justify-center gap-2">
+              <button type="button" id="player-camera-btn" class="text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-xl transition">
+                📷 Prendre une photo
               </button>
-              ${tempPhoto ? `<button type="button" id="remove-player-photo" class="text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 px-3 py-1.5 rounded-xl transition">Retirer</button>` : ''}
+              <label class="cursor-pointer text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 rounded-xl transition">
+                🖼️ Galerie
+                <input type="file" id="player-photo-input" accept="image/*" class="sr-only" />
+              </label>
+              <button type="button" id="remove-player-photo" class="${tempPhoto ? '' : 'hidden'} text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 px-3 py-1.5 rounded-xl transition">Retirer</button>
+            </div>
+
+            <!-- Contrôles de cadrage & zoom de la photo joueur -->
+            <div id="player-photo-controls" class="hidden w-full p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div class="grid grid-cols-4 gap-1.5">
+                <button type="button" id="pcrop-top" class="py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-indigo-50 text-[11px] font-extrabold text-slate-700">⬆️ Haut</button>
+                <button type="button" id="pcrop-center" class="py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-indigo-50 text-[11px] font-extrabold text-slate-700">🎯 Centre</button>
+                <button type="button" id="pcrop-bottom" class="py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-indigo-50 text-[11px] font-extrabold text-slate-700">⬇️ Bas</button>
+                <button type="button" id="pcrop-reset" class="py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-rose-50 text-[11px] font-extrabold text-slate-700">↺ Réinit.</button>
+              </div>
+              <div class="space-y-2 text-[11px] font-bold text-slate-600">
+                <div class="flex items-center gap-2">
+                  <span class="w-24 shrink-0">Haut / Bas</span>
+                  <input type="range" id="pcrop-y" min="0" max="100" value="${tempPos.y}" class="flex-1 accent-indigo-600" />
+                  <span id="pcrop-y-val" class="w-9 text-right font-extrabold">${Math.round(tempPos.y)}%</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="w-24 shrink-0">Gauche / Droite</span>
+                  <input type="range" id="pcrop-x" min="0" max="100" value="${tempPos.x}" class="flex-1 accent-indigo-600" />
+                  <span id="pcrop-x-val" class="w-9 text-right font-extrabold">${Math.round(tempPos.x)}%</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="w-24 shrink-0">Zoom</span>
+                  <input type="range" id="pcrop-zoom" min="100" max="250" value="${Math.round(tempPos.zoom * 100)}" class="flex-1 accent-indigo-600" />
+                  <span id="pcrop-zoom-val" class="w-9 text-right font-extrabold">${Math.round(tempPos.zoom * 100)}%</span>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1626,29 +1880,135 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
         </form>
       `);
 
-      document.getElementById('player-photo-input').onchange = async (e) => {
+      const pStage = document.getElementById('player-photo-stage');
+      const pImg = document.getElementById('player-photo-img');
+      const pEmpty = document.getElementById('player-photo-empty');
+      const pHint = document.getElementById('player-photo-hint');
+      const pControls = document.getElementById('player-photo-controls');
+      const removeBtn = document.getElementById('remove-player-photo');
+      const pSliderX = document.getElementById('pcrop-x');
+      const pSliderY = document.getElementById('pcrop-y');
+      const pSliderZoom = document.getElementById('pcrop-zoom');
+      const pValX = document.getElementById('pcrop-x-val');
+      const pValY = document.getElementById('pcrop-y-val');
+      const pValZoom = document.getElementById('pcrop-zoom-val');
+
+      function applyPlayerCrop() {
+        pImg.style.objectPosition = `${tempPos.x}% ${tempPos.y}%`;
+        pImg.style.transform = `scale(${tempPos.zoom})`;
+        pImg.style.transformOrigin = `${tempPos.x}% ${tempPos.y}%`;
+        pSliderX.value = Math.round(tempPos.x);
+        pSliderY.value = Math.round(tempPos.y);
+        pSliderZoom.value = Math.round(tempPos.zoom * 100);
+        pValX.textContent = `${Math.round(tempPos.x)}%`;
+        pValY.textContent = `${Math.round(tempPos.y)}%`;
+        pValZoom.textContent = `${Math.round(tempPos.zoom * 100)}%`;
+      }
+
+      function revealPlayerImg() {
+        pImg.classList.remove('hidden');
+        pHint.classList.remove('hidden');
+        pControls.classList.remove('hidden');
+        pEmpty.classList.add('hidden');
+        applyPlayerCrop();
+      }
+
+      function showPlayerPhoto(src) {
+        if (!src) {
+          pImg.classList.add('hidden');
+          pHint.classList.add('hidden');
+          pControls.classList.add('hidden');
+          pEmpty.classList.remove('hidden');
+          return;
+        }
+        pImg.onload = revealPlayerImg;
+        pImg.src = src;
+        if (pImg.complete && pImg.naturalWidth > 0) {
+          revealPlayerImg();
+        }
+      }
+
+      showPlayerPhoto(tempPhoto);
+
+      let pDragging = false;
+      let pStartX = 0;
+      let pStartY = 0;
+      let pStartPosX = 50;
+      let pStartPosY = 50;
+
+      pStage.addEventListener('pointerdown', (e) => {
+        if (pImg.classList.contains('hidden')) return;
+        pDragging = true;
+        pStartX = e.clientX;
+        pStartY = e.clientY;
+        pStartPosX = tempPos.x;
+        pStartPosY = tempPos.y;
+        pStage.setPointerCapture(e.pointerId);
+      });
+
+      pStage.addEventListener('pointermove', (e) => {
+        if (!pDragging) return;
+        const rect = pStage.getBoundingClientRect();
+        const dx = ((e.clientX - pStartX) / Math.max(1, rect.width)) * 100;
+        const dy = ((e.clientY - pStartY) / Math.max(1, rect.height)) * 100;
+        tempPos.x = Math.min(100, Math.max(0, pStartPosX - dx));
+        tempPos.y = Math.min(100, Math.max(0, pStartPosY - dy));
+        applyPlayerCrop();
+      });
+
+      const stopPlayerDrag = (e) => {
+        if (!pDragging) return;
+        pDragging = false;
+        try { pStage.releasePointerCapture(e.pointerId); } catch (err) {}
+      };
+      pStage.addEventListener('pointerup', stopPlayerDrag);
+      pStage.addEventListener('pointercancel', stopPlayerDrag);
+
+      pSliderX.oninput = () => { tempPos.x = Number(pSliderX.value); applyPlayerCrop(); };
+      pSliderY.oninput = () => { tempPos.y = Number(pSliderY.value); applyPlayerCrop(); };
+      pSliderZoom.oninput = () => { tempPos.zoom = Number(pSliderZoom.value) / 100; applyPlayerCrop(); };
+
+      document.getElementById('pcrop-top').onclick = () => { tempPos.y = 0; applyPlayerCrop(); };
+      document.getElementById('pcrop-center').onclick = () => { tempPos.x = 50; tempPos.y = 50; applyPlayerCrop(); };
+      document.getElementById('pcrop-bottom').onclick = () => { tempPos.y = 100; applyPlayerCrop(); };
+      document.getElementById('pcrop-reset').onclick = () => { tempPos = { x: 50, y: 50, zoom: 1 }; applyPlayerCrop(); };
+
+      const handlePlayerFile = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
-          tempPhoto = await compressImage(file, 180, 180, 0.72, true);
-          document.getElementById('player-photo-preview').innerHTML = `<img src="${tempPhoto}" class="w-24 h-24 rounded-full object-cover border-4 border-indigo-100 shadow-md" />`;
-          showToast('Photo redimensionnée (180×180) !', 'success');
+          tempPhoto = await compressImage(file, 600, 600, 0.86, false);
+          tempPos = { x: 50, y: 50, zoom: 1 };
+          removeBtn.classList.remove('hidden');
+          showPlayerPhoto(tempPhoto);
+          showToast('Photo enregistrée ! Glissez pour centrer le visage.', 'success');
         } catch (err) {
           showToast('Impossible de lire cette image.', 'error');
         }
+        e.target.value = '';
       };
 
-      const removeBtn = document.getElementById('remove-player-photo');
-      if (removeBtn) {
-        removeBtn.onclick = () => {
-          tempPhoto = null;
-          document.getElementById('player-photo-preview').innerHTML = `
-            <div class="w-24 h-24 rounded-full bg-slate-100 border-2 border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400">
-              <span class="text-2xl">📷</span><span class="text-[10px] font-bold mt-1">Photo</span>
-            </div>`;
-          removeBtn.remove();
-        };
-      }
+      document.getElementById('player-photo-input').onchange = handlePlayerFile;
+      document.getElementById('player-camera-btn').onclick = () => {
+        openLiveCamera({
+          shape: 'circle',
+          defaultFacing: 'environment',
+          onCapture: (dataUrl) => {
+            tempPhoto = dataUrl;
+            tempPos = { x: 50, y: 50, zoom: 1 };
+            removeBtn.classList.remove('hidden');
+            showPlayerPhoto(tempPhoto);
+            showToast('Photo capturée ! Glissez pour centrer le visage.', 'success');
+          }
+        });
+      };
+
+      removeBtn.onclick = () => {
+        tempPhoto = null;
+        tempPos = { x: 50, y: 50, zoom: 1 };
+        removeBtn.classList.add('hidden');
+        showPlayerPhoto(null);
+      };
 
       document.querySelectorAll('.color-dot').forEach(dot => {
         dot.onclick = () => {
@@ -1662,14 +2022,22 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
         e.preventDefault();
         const name = document.getElementById('player-name-input').value.trim();
         if (!name) return;
+        const savedPos = {
+          x: Math.round(tempPos.x),
+          y: Math.round(tempPos.y),
+          zoom: Math.round(tempPos.zoom * 100) / 100
+        };
+        const now = Date.now();
         let savedPlayer;
         if (existing) {
           existing.name = name;
           existing.color = tempColor;
           existing.photo = tempPhoto;
+          existing.photoPos = savedPos;
+          existing.updatedAt = now;
           savedPlayer = existing;
         } else {
-          savedPlayer = { id: generateId('pl'), name, color: tempColor, photo: tempPhoto, createdAt: Date.now() };
+          savedPlayer = { id: generateId('pl'), name, color: tempColor, photo: tempPhoto, photoPos: savedPos, createdAt: now, updatedAt: now };
           state.players.push(savedPlayer);
           state.selectedPlayerIds.push(savedPlayer.id);
         }
@@ -2651,6 +3019,7 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
           name: p.name,
           color: p.color,
           photo: p.photo || null,
+          photoPos: p.photoPos || { x: 50, y: 50, zoom: 1 },
           score: p.score,
           rank: p.rank
         }))
@@ -2721,6 +3090,7 @@ do $$ begin alter publication supabase_realtime add table st_matches; exception 
             name: live?.name || r.name,
             color: live?.color || r.color || 'indigo',
             photo: live?.photo || r.photo || null,
+            photoPos: live?.photoPos || r.photoPos || { x: 50, y: 50, zoom: 1 },
             played: 0,
             wins: 0,
             podiums: 0,
