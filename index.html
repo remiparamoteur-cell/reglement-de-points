@@ -2256,14 +2256,14 @@ notify pgrst, 'reload schema';`;
                       ${renderAvatar(p, 'w-9 h-9 text-xs')}
                       <div>
                         <p class="font-extrabold text-sm text-slate-900">${escapeHtml(p.name)}</p>
-                        <p class="text-[11px] font-semibold text-indigo-600">
+                        <p id="qwirkle-sub-${p.id}" class="text-[11px] font-semibold text-indigo-600">
                           Tuiles: ${d.points}${d.qwirkleCount > 0 ? ` • ${d.qwirkleCount} Qwirkle (+${d.qwirkleCount * 12})` : ''}${d.endBonus ? ' • Fin (+6)' : ''}
                         </p>
                       </div>
                     </div>
                     <div class="flex items-center gap-2">
-                      <span class="text-2xl font-black text-indigo-600">+${total}</span>
-                      ${total > 0 ? `<button onclick="resetQwirklePlayer('${p.id}')" title="Réinitialiser" class="w-7 h-7 rounded-lg bg-slate-200 text-slate-600 text-xs font-bold">↺</button>` : ''}
+                      <span id="qwirkle-total-${p.id}" class="text-2xl font-black text-indigo-600">+${total}</span>
+                      <button id="qwirkle-reset-${p.id}" onclick="resetQwirklePlayer('${p.id}')" title="Réinitialiser" class="${total > 0 ? '' : 'hidden'} w-7 h-7 rounded-lg bg-slate-200 text-slate-600 text-xs font-bold">↺</button>
                     </div>
                   </div>
 
@@ -2271,7 +2271,7 @@ notify pgrst, 'reload schema';`;
                     ${[1, 2, 3, 4, 5].map(n => `
                       <button onclick="addQwirklePoints('${p.id}', ${n})" class="py-2 rounded-xl bg-white border border-slate-200 hover:bg-indigo-50 hover:text-indigo-700 font-black text-sm text-slate-800 transition">+${n}</button>
                     `).join('')}
-                    <input type="number" min="0" value="${d.points || ''}" placeholder="Libre" oninput="setQwirkleFree('${p.id}', this.value)" class="py-2 px-1.5 rounded-xl border border-slate-200 bg-white text-center font-black text-xs outline-none focus:border-indigo-500" />
+                    <input id="qwirkle-free-${p.id}" type="text" inputmode="numeric" autocomplete="off" value="${d.points || ''}" placeholder="Libre" oninput="setQwirkleFree('${p.id}', this)" class="py-2 px-1.5 rounded-xl border border-slate-200 bg-white text-center font-black text-xs outline-none focus:border-indigo-500" />
                   </div>
 
                   <div class="grid grid-cols-2 gap-2">
@@ -2297,7 +2297,24 @@ notify pgrst, 'reload schema';`;
     }
 
     function addQwirklePoints(pid, n) { state.activeMatch.qwirkleDraft[pid].points += n; saveState(); render(); }
-    function setQwirkleFree(pid, val) { state.activeMatch.qwirkleDraft[pid].points = Math.max(0, parseInt(val, 10) || 0); saveState(); render(); }
+    function setQwirkleFree(pid, el) {
+      const cleaned = String(el.value || '').replace(/[^0-9]/g, '');
+      if (el.value !== cleaned) el.value = cleaned;
+      const pts = cleaned === '' ? 0 : parseInt(cleaned, 10);
+      const d = state.activeMatch.qwirkleDraft[pid];
+      d.points = pts;
+      saveState();
+
+      const total = pts + (d.qwirkleCount * 12) + (d.endBonus ? 6 : 0);
+      const subEl = document.getElementById(`qwirkle-sub-${pid}`);
+      const totalEl = document.getElementById(`qwirkle-total-${pid}`);
+      const resetEl = document.getElementById(`qwirkle-reset-${pid}`);
+      if (subEl) {
+        subEl.textContent = `Tuiles: ${pts}${d.qwirkleCount > 0 ? ` • ${d.qwirkleCount} Qwirkle (+${d.qwirkleCount * 12})` : ''}${d.endBonus ? ' • Fin (+6)' : ''}`;
+      }
+      if (totalEl) totalEl.textContent = `+${total}`;
+      if (resetEl) resetEl.classList.toggle('hidden', total <= 0);
+    }
     function addQwirkleBonus(pid) { state.activeMatch.qwirkleDraft[pid].qwirkleCount += 1; saveState(); render(); }
     function toggleQwirkleEnd(pid) {
       const current = state.activeMatch.qwirkleDraft[pid].endBonus;
@@ -2368,13 +2385,13 @@ notify pgrst, 'reload schema';`;
                       ${renderAvatar(p, 'w-9 h-9 text-xs')}
                       <div class="min-w-0">
                         <p class="font-extrabold text-sm text-slate-900 truncate">${escapeHtml(p.name)}</p>
-                        <p class="text-[11px] font-bold truncate ${entry.bust ? 'text-rose-600' : calc.isFlip7 ? 'text-emerald-600' : 'text-slate-500'}">
+                        <p id="flip7-formula-${p.id}" class="text-[11px] font-bold truncate ${entry.bust ? 'text-rose-600' : calc.isFlip7 ? 'text-emerald-600' : 'text-slate-500'}">
                           ${escapeHtml(calc.formula)}
                         </p>
                       </div>
                     </div>
                     <div class="flex items-center gap-2 shrink-0">
-                      <span class="text-lg font-black ${entry.bust ? 'text-rose-600' : 'text-slate-900'}">+${calc.total}</span>
+                      <span id="flip7-total-${p.id}" class="text-lg font-black ${entry.bust ? 'text-rose-600' : 'text-slate-900'}">+${calc.total}</span>
                       <span class="text-xs text-slate-400">${expanded ? '▲' : '▼'}</span>
                     </div>
                   </div>
@@ -2389,7 +2406,7 @@ notify pgrst, 'reload schema';`;
                       </div>
 
                       ${entry.manualMode ? `
-                        <input type="number" min="0" value="${entry.directScore}" placeholder="Score de la manche" oninput="setFlip7Direct('${p.id}', this.value)" class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white font-black text-center text-lg outline-none focus:border-amber-500" />
+                        <input id="flip7-direct-${p.id}" type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(entry.directScore)}" placeholder="Score de la manche" oninput="setFlip7Direct('${p.id}', this)" class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white font-black text-center text-lg outline-none focus:border-amber-500" />
                       ` : `
                         <div class="grid grid-cols-7 gap-1.5">
                           ${[0,1,2,3,4,5,6,7,8,9,10,11,12].map(num => {
@@ -2454,7 +2471,19 @@ notify pgrst, 'reload schema';`;
       saveState(); render();
     }
     function toggleFlip7Bust(pid) { const e = state.activeMatch.flip7Draft[pid]; e.bust = !e.bust; saveState(); render(); }
-    function setFlip7Direct(pid, val) { state.activeMatch.flip7Draft[pid].directScore = val; saveState(); }
+    function setFlip7Direct(pid, el) {
+      const cleaned = String(el.value || '').replace(/[^0-9]/g, '');
+      if (el.value !== cleaned) el.value = cleaned;
+      const entry = state.activeMatch.flip7Draft[pid];
+      entry.directScore = cleaned;
+      saveState();
+
+      const calc = computeFlip7Score(entry);
+      const formulaEl = document.getElementById(`flip7-formula-${pid}`);
+      const totalEl = document.getElementById(`flip7-total-${pid}`);
+      if (formulaEl) formulaEl.textContent = calc.formula;
+      if (totalEl) totalEl.textContent = `+${calc.total}`;
+    }
     function resetFlip7Player(pid) { state.activeMatch.flip7Draft[pid] = { cards: [], x2: false, mods: [], bust: false, manualMode: false, directScore: '' }; saveState(); render(); }
     function submitFlip7Round() {
       const m = state.activeMatch;
@@ -2468,44 +2497,43 @@ notify pgrst, 'reload schema';`;
         if (entry.bust) busts.push(p.id);
         if (calc.isFlip7) flip7s.push(p.id);
       });
-      m.rounds.push({ number: m.rounds.length + 1, scores, meta: { busts, flip7s } });
-      m.flip7Draft = initFlip7Draft(m.players);
-      m.flip7ExpandedPid = m.players[0]?.id || null;
-      saveState(); render();
-      showToast(`Manche ${m.rounds.length} enregistrée !`, 'success');
+    function renderSkyjoAlertsHtml(m, analysis) {
+      const d = m.skyjoDraft;
+      const finisher = m.players.find(p => p.id === d.finisherId);
+      if (analysis.shouldDouble) {
+        return `
+          <div class="bg-rose-50 border-2 border-rose-300 rounded-2xl p-3.5 flex items-center gap-2.5 text-rose-900 text-xs font-extrabold animate-pop">
+            <span class="text-lg">⚠️</span>
+            <span>${escapeHtml(finisher?.name)} n'a pas le score strictement le plus bas ! Son score positif est doublé : ${analysis.parsed[d.finisherId]} → ${analysis.parsed[d.finisherId] * 2} pts (×2 Doublé !).</span>
+          </div>`;
+      }
+      if (analysis.negativeProtected) {
+        return `
+          <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 flex items-center gap-2 text-emerald-800 text-xs font-bold">
+            <span>🛡️</span>
+            <span>${escapeHtml(finisher?.name)} a un score ≤ 0 : règle officielle, il n'est jamais doublé !</span>
+          </div>`;
+      }
+      return '';
     }
 
-    // ---------- 8C. SKYJO (DOUBLEMENT OFFICIEL SI FINISSEUR > 0 ET PAS STRICTEMENT MIN) ----------
-    function analyzeSkyjoRound(m) {
-      const d = m.skyjoDraft;
-      const parsed = {};
-      let allFilled = true;
+    function updateSkyjoAlertsInPlace() {
+      const m = state.activeMatch;
+      if (!m || m.game.type !== 'skyjo') return;
+      const analysis = analyzeSkyjoRound(m);
+      const alertsEl = document.getElementById('skyjo-alerts');
+      if (alertsEl) alertsEl.innerHTML = renderSkyjoAlertsHtml(m, analysis);
       m.players.forEach(p => {
-        const raw = d.scores[p.id];
-        if (raw === '' || raw === '-' || isNaN(Number(raw))) {
-          allFilled = false; parsed[p.id] = null;
-        } else {
-          parsed[p.id] = parseInt(raw, 10);
-        }
+        const badge = document.getElementById(`skyjo-double-badge-${p.id}`);
+        if (!badge) return;
+        const isDoubled = m.skyjoDraft.finisherId === p.id && analysis.shouldDouble;
+        badge.classList.toggle('hidden', !isDoubled);
       });
-      let shouldDouble = false;
-      let negativeProtected = false;
-      const fId = d.finisherId;
-      if (allFilled && fId && parsed[fId] !== null) {
-        const finisherScore = parsed[fId];
-        const someoneLowerOrEqual = m.players.some(p => p.id !== fId && parsed[p.id] <= finisherScore);
-        if (someoneLowerOrEqual) {
-          if (finisherScore > 0) shouldDouble = true;
-          else negativeProtected = true;
-        }
-      }
-      return { parsed, allFilled, shouldDouble, negativeProtected };
     }
 
     function renderSkyjoPanel(m) {
       const d = m.skyjoDraft;
       const analysis = analyzeSkyjoRound(m);
-      const finisher = m.players.find(p => p.id === d.finisherId);
 
       return `
         <div class="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-4">
@@ -2514,19 +2542,7 @@ notify pgrst, 'reload schema';`;
             <span class="text-xs font-bold text-sky-600">Qui a fini la manche en premier ? 🏁</span>
           </div>
 
-          ${analysis.shouldDouble ? `
-            <div class="bg-rose-50 border-2 border-rose-300 rounded-2xl p-3.5 flex items-center gap-2.5 text-rose-900 text-xs font-extrabold animate-pop">
-              <span class="text-lg">⚠️</span>
-              <span>${escapeHtml(finisher?.name)} n'a pas le score strictement le plus bas ! Son score positif est doublé : ${analysis.parsed[d.finisherId]} → ${analysis.parsed[d.finisherId] * 2} pts (×2 Doublé !).</span>
-            </div>
-          ` : ''}
-
-          ${analysis.negativeProtected ? `
-            <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 flex items-center gap-2 text-emerald-800 text-xs font-bold">
-              <span>🛡️</span>
-              <span>${escapeHtml(finisher?.name)} a un score ≤ 0 : règle officielle, il n'est jamais doublé !</span>
-            </div>
-          ` : ''}
+          <div id="skyjo-alerts">${renderSkyjoAlertsHtml(m, analysis)}</div>
 
           <div class="space-y-2.5">
             ${m.players.map(p => {
@@ -2547,10 +2563,10 @@ notify pgrst, 'reload schema';`;
                     </div>
                   </div>
                   <div class="flex items-center gap-1.5">
-                    <button onclick="toggleSkyjoSign('${p.id}')" class="w-10 h-11 rounded-xl bg-slate-200 hover:bg-slate-300 font-black text-slate-700 text-sm transition">+/-</button>
+                    <button type="button" onclick="toggleSkyjoSign('${p.id}')" class="w-10 h-11 rounded-xl bg-slate-200 hover:bg-slate-300 font-black text-slate-700 text-sm transition">+/-</button>
                     <div class="relative">
-                      <input type="number" value="${val}" placeholder="0" oninput="setSkyjoScore('${p.id}', this.value)" class="w-20 h-11 px-3 rounded-xl border border-slate-200 bg-white text-center font-black text-base outline-none focus:border-sky-500" />
-                      ${isDoubled ? `<span class="absolute -top-2.5 -right-2 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black shadow-sm">×2</span>` : ''}
+                      <input id="skyjo-input-${p.id}" type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(val)}" placeholder="0" oninput="setSkyjoScore('${p.id}', this)" class="w-20 h-11 px-3 rounded-xl border border-slate-200 bg-white text-center font-black text-base outline-none focus:border-sky-500" />
+                      <span id="skyjo-double-badge-${p.id}" class="${isDoubled ? '' : 'hidden'} absolute -top-2.5 -right-2 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black shadow-sm">×2</span>
                     </div>
                   </div>
                 </div>
@@ -2566,13 +2582,26 @@ notify pgrst, 'reload schema';`;
     }
 
     function setSkyjoFinisher(pid) { state.activeMatch.skyjoDraft.finisherId = pid; saveState(); render(); }
-    function setSkyjoScore(pid, val) { state.activeMatch.skyjoDraft.scores[pid] = val; saveState(); render(); }
+    function setSkyjoScore(pid, el) {
+      let cleaned = String(el.value || '').replace(/[^0-9-]/g, '');
+      const isNeg = cleaned.startsWith('-');
+      cleaned = (isNeg ? '-' : '') + cleaned.replace(/-/g, '');
+      if (el.value !== cleaned) el.value = cleaned;
+      state.activeMatch.skyjoDraft.scores[pid] = cleaned;
+      saveState();
+      updateSkyjoAlertsInPlace();
+    }
     function toggleSkyjoSign(pid) {
-      const cur = state.activeMatch.skyjoDraft.scores[pid];
-      if (cur === '' || cur === '0') state.activeMatch.skyjoDraft.scores[pid] = '-';
-      else if (String(cur).startsWith('-')) state.activeMatch.skyjoDraft.scores[pid] = String(cur).slice(1);
-      else state.activeMatch.skyjoDraft.scores[pid] = '-' + cur;
-      saveState(); render();
+      const cur = String(state.activeMatch.skyjoDraft.scores[pid] ?? '');
+      let next;
+      if (cur === '' || cur === '0') next = '-';
+      else if (cur.startsWith('-')) next = cur.slice(1);
+      else next = '-' + cur;
+      state.activeMatch.skyjoDraft.scores[pid] = next;
+      const inputEl = document.getElementById(`skyjo-input-${pid}`);
+      if (inputEl) inputEl.value = next;
+      saveState();
+      updateSkyjoAlertsInPlace();
     }
     function submitSkyjoRound() {
       const m = state.activeMatch;
@@ -2642,9 +2671,8 @@ notify pgrst, 'reload schema';`;
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-[11px] font-bold text-slate-500">Tuiles (1 pt/u)</span>
                   <div class="flex items-center gap-1.5">
-                    <button onclick="stepCarc('roadTiles', -1, 1)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">−</button>
-                    <span class="w-7 text-center font-black text-sm">${d.roadTiles}</span>
-                    <button onclick="stepCarc('roadTiles', 1, 1)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">+</button>
+                    ${m.game.allowNegative ? `<button type="button" onclick="toggleCustomSign('${p.id}')" class="w-10 h-11 rounded-xl bg-slate-200 hover:bg-slate-300 font-black text-slate-700 text-sm">+/-</button>` : ''}
+                    <input id="custom-input-${p.id}" type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(d.scores[p.id])}" placeholder="0" oninput="setCustomScore('${p.id}', this)" class="w-24 h-11 px-3 rounded-xl border border-slate-200 bg-white text-center font-black text-base outline-none focus:border-indigo-500" />
                   </div>
                 </div>
                 <button onclick="addCarcAction('road')" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">Ajouter +${d.roadTiles} pts</button>
@@ -2840,27 +2868,27 @@ notify pgrst, 'reload schema';`;
                     ${quickBtns.map(val => `
                       <button onclick="addCustomQuick('${p.id}', ${val})" class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition ${
                         val >= 0 ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-                      }">${val > 0 ? `+${val}` : val}</button>
-                    `).join('')}
-                  </div>
-                ` : ''}
-              </div>
-            `).join('')}
-          </div>
-          <button onclick="submitCustomRound()" class="w-full py-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm shadow-md shadow-indigo-200 transition">
-            Valider la manche ${m.rounds.length + 1} →
-          </button>
-        </div>
-      `;
+    function setCustomScore(pid, el) {
+      const allowNeg = Boolean(state.activeMatch.game.allowNegative);
+      let cleaned = String(el.value || '').replace(allowNeg ? /[^0-9-]/g : /[^0-9]/g, '');
+      if (allowNeg) {
+        const isNeg = cleaned.startsWith('-');
+        cleaned = (isNeg ? '-' : '') + cleaned.replace(/-/g, '');
+      }
+      if (el.value !== cleaned) el.value = cleaned;
+      state.activeMatch.customDraft.scores[pid] = cleaned;
+      saveState();
     }
-
-    function setCustomScore(pid, val) { state.activeMatch.customDraft.scores[pid] = val; saveState(); }
     function toggleCustomSign(pid) {
-      const cur = state.activeMatch.customDraft.scores[pid];
-      if (cur === '' || cur === '0') state.activeMatch.customDraft.scores[pid] = '-';
-      else if (String(cur).startsWith('-')) state.activeMatch.customDraft.scores[pid] = String(cur).slice(1);
-      else state.activeMatch.customDraft.scores[pid] = '-' + cur;
-      saveState(); render();
+      const cur = String(state.activeMatch.customDraft.scores[pid] ?? '');
+      let next;
+      if (cur === '' || cur === '0') next = '-';
+      else if (cur.startsWith('-')) next = cur.slice(1);
+      else next = '-' + cur;
+      state.activeMatch.customDraft.scores[pid] = next;
+      const inputEl = document.getElementById(`custom-input-${pid}`);
+      if (inputEl) inputEl.value = next;
+      saveState();
     }
     function addCustomQuick(pid, delta) {
       const cur = parseInt(state.activeMatch.customDraft.scores[pid], 10) || 0;
