@@ -155,7 +155,7 @@
   <!-- ==================== APPLICATION SCRIPT ==================== -->
   <script>
     // =========================================================================
-    // 0. CONFIGURATION SUPABASE PRÉREMPLIE (PRÊTE POUR GITHUB PAGES)
+    // 0. CONFIGURATION SUPABASE PRÉREMPLIE (PRÊTE POUR GITHUB PAGES & LOCAL)
     // =========================================================================
     const SUPABASE_CONFIG = {
       url: 'https://idkqnfcvfqdijbaooqwi.supabase.co',
@@ -222,7 +222,7 @@ notify pgrst, 'reload schema';`;
     }
 
     // =========================================================================
-    // 0B. LOGO VECTORIEL HAUTE QUALITÉ & MANIFESTE PWA DYNAMIQUE
+    // 0B. LOGO VECTORIEL DE SECOURS (SANS MANIFESTE BLOB DYNAMIQUE)
     // =========================================================================
     function getBrandLogoSvg(sizeClass = 'w-11 h-11') {
       return `
@@ -408,7 +408,7 @@ notify pgrst, 'reload schema';`;
         state.matches = Array.isArray(parsed.matches) ? parsed.matches : [];
         state.activeMatch = parsed.activeMatch || null;
       } catch (err) {
-        console.error('Erreur chargement localStorage:', err);
+        console.warn('Erreur chargement localStorage:', err);
       }
     }
 
@@ -424,13 +424,13 @@ notify pgrst, 'reload schema';`;
           activeMatch: state.activeMatch
         }));
       } catch (err) {
-        console.error('Erreur sauvegarde localStorage:', err);
-        showToast('Stockage local saturé. Exportez vos données JSON.', 'error');
+        console.warn('Erreur sauvegarde localStorage:', err);
+        showToast('Stockage local indisponible ou saturé. Pensez à exporter en JSON.', 'warning');
       }
     }
 
     // =========================================================================
-    // 3. MOTEUR SUPABASE HYBRIDE (JSONB + REALTIME)
+    // 3. MOTEUR SUPABASE HYBRIDE (JSONB + REALTIME + FUSION updatedAt)
     // =========================================================================
     function loadCloudConfig() {
       let saved = {};
@@ -439,8 +439,11 @@ notify pgrst, 'reload schema';`;
         if (raw) saved = JSON.parse(raw);
       } catch (e) {}
 
-      const urlParams = new URLSearchParams(window.location.search);
-      const urlRoom = (urlParams.get('room') || '').trim();
+      let urlRoom = '';
+      try {
+        const urlParams = new URLSearchParams(window.location.search);
+        urlRoom = (urlParams.get('room') || '').trim();
+      } catch (e) {}
 
       cloud.url = sanitizeSupabaseUrl(saved.url !== undefined && saved.url !== '' ? saved.url : SUPABASE_CONFIG.url);
       cloud.anonKey = (saved.anonKey !== undefined && saved.anonKey !== '' ? saved.anonKey : SUPABASE_CONFIG.anonKey).trim();
@@ -451,15 +454,17 @@ notify pgrst, 'reload schema';`;
       cloud.url = sanitizeSupabaseUrl(url);
       cloud.anonKey = (anonKey || '').trim();
       cloud.roomId = (roomId || SUPABASE_CONFIG.defaultRoom).trim() || SUPABASE_CONFIG.defaultRoom;
-      localStorage.setItem(CLOUD_KEY, JSON.stringify({
-        url: cloud.url,
-        anonKey: cloud.anonKey,
-        roomId: cloud.roomId
-      }));
+      try {
+        localStorage.setItem(CLOUD_KEY, JSON.stringify({
+          url: cloud.url,
+          anonKey: cloud.anonKey,
+          roomId: cloud.roomId
+        }));
+      } catch (e) {}
     }
 
     function resetCloudConfigToDefault() {
-      localStorage.removeItem(CLOUD_KEY);
+      try { localStorage.removeItem(CLOUD_KEY); } catch (e) {}
       loadCloudConfig();
       initSupabase(true);
     }
@@ -582,9 +587,7 @@ notify pgrst, 'reload schema';`;
           const remote = row.data;
           if (!remote || !remote.id) return;
           const local = pMap.get(row.id);
-          if (local && (local.updatedAt || 0) > (remote.updatedAt || 0)) {
-            return;
-          }
+          if (local && (local.updatedAt || 0) > (remote.updatedAt || 0)) return;
           pMap.set(row.id, {
             ...remote,
             photoPos: remote.photoPos || local?.photoPos || { x: 50, y: 50, zoom: 1 }
@@ -609,9 +612,7 @@ notify pgrst, 'reload schema';`;
             }
           } else {
             const localG = gMap.get(row.id);
-            if (localG && (localG.updatedAt || 0) > (g.updatedAt || 0)) {
-              return;
-            }
+            if (localG && (localG.updatedAt || 0) > (g.updatedAt || 0)) return;
             gMap.set(row.id, {
               ...g,
               photoPos: g.photoPos || localG?.photoPos || { x: 50, y: 50, zoom: 1 }
@@ -751,7 +752,7 @@ notify pgrst, 'reload schema';`;
       return `object-position: ${x}% ${y}%; transform: scale(${zoom}); transform-origin: ${x}% ${y}%;`;
     }
 
-    function compressImage(file, maxW = 180, maxH = 180, quality = 0.85, squareCrop = false) {
+    function compressImage(file, maxW = 600, maxH = 600, quality = 0.86, squareCrop = false) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = reject;
@@ -831,7 +832,6 @@ notify pgrst, 'reload schema';`;
         <div class="relative w-full max-w-md flex-1 my-4 flex items-center justify-center overflow-hidden rounded-3xl bg-black border border-white/15">
           <video id="cam-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
 
-          <!-- Repère visuel semi-transparent -->
           <div id="cam-guide" class="pointer-events-none absolute inset-0 flex items-center justify-center">
             ${isCircle
               ? `<div class="w-60 h-60 sm:w-72 sm:h-72 rounded-full border-4 border-white/75 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]"></div>`
@@ -839,7 +839,6 @@ notify pgrst, 'reload schema';`;
             }
           </div>
 
-          <!-- État d'erreur / Fallback natif -->
           <div id="cam-error-box" class="hidden absolute inset-0 bg-slate-900/95 p-6 flex flex-col items-center justify-center text-center space-y-4">
             <span class="text-4xl">📷</span>
             <h4 class="text-base font-extrabold text-white">Appareil photo indisponible</h4>
@@ -872,9 +871,9 @@ notify pgrst, 'reload schema';`;
 
       function showCameraError(err) {
         stopLiveCameraStream();
-        let msg = "Vérifiez que l'accès à l'appareil photo est autorisé dans Chrome (icône cadenas/réglages à gauche de l'adresse → Autorisations → Appareil photo) et que le site est ouvert en HTTPS.";
+        let msg = "Vérifiez que l'accès à l'appareil photo est autorisé dans votre navigateur et que l'application est ouverte en HTTPS (GitHub Pages).";
         if (err?.name === 'NotAllowedError') {
-          msg = "L'accès à la caméra a été refusé. Autorisez l'appareil photo dans les réglages du site sur Chrome/Android, puis réessayez — ou utilisez le bouton natif ci-dessous.";
+          msg = "L'accès à la caméra a été refusé. Autorisez l'appareil photo dans les réglages du site, puis réessayez — ou utilisez le bouton natif ci-dessous.";
         } else if (err?.name === 'NotFoundError') {
           msg = "Aucune caméra n'a été détectée sur cet appareil. Utilisez le bouton ci-dessous pour choisir ou prendre une photo.";
         }
@@ -1292,7 +1291,6 @@ notify pgrst, 'reload schema';`;
             <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center font-bold text-slate-500">✕</button>
           </div>
 
-          <!-- Photo du jeu & Recadrage interactif -->
           <div class="space-y-2.5">
             <div class="flex items-center justify-between flex-wrap gap-2">
               <label class="block text-xs font-extrabold uppercase tracking-wider text-slate-500">Photo & Cadrage</label>
@@ -1317,7 +1315,6 @@ notify pgrst, 'reload schema';`;
               </div>
             </div>
 
-            <!-- Contrôles de cadrage -->
             <div id="game-photo-controls" class="hidden p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
               <div class="grid grid-cols-4 gap-1.5">
                 <button type="button" id="crop-top" class="py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-indigo-50 text-[11px] font-extrabold text-slate-700">⬆️ Haut</button>
@@ -1338,7 +1335,7 @@ notify pgrst, 'reload schema';`;
                 </div>
                 <div class="flex items-center gap-2">
                   <span class="w-24 shrink-0">Zoom</span>
-                  <input type="range" id="crop-zoom" min="100" max="220" value="${Math.round(tempPos.zoom * 100)}" class="flex-1 accent-indigo-600" />
+                  <input type="range" id="crop-zoom" min="100" max="250" value="${Math.round(tempPos.zoom * 100)}" class="flex-1 accent-indigo-600" />
                   <span id="crop-zoom-val" class="w-9 text-right font-extrabold">${Math.round(tempPos.zoom * 100)}%</span>
                 </div>
               </div>
@@ -1831,7 +1828,6 @@ notify pgrst, 'reload schema';`;
               <button type="button" id="remove-player-photo" class="${tempPhoto ? '' : 'hidden'} text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 px-3 py-1.5 rounded-xl transition">Retirer</button>
             </div>
 
-            <!-- Contrôles de cadrage & zoom de la photo joueur -->
             <div id="player-photo-controls" class="hidden w-full p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
               <div class="grid grid-cols-4 gap-1.5">
                 <button type="button" id="pcrop-top" class="py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-indigo-50 text-[11px] font-extrabold text-slate-700">⬆️ Haut</button>
@@ -2497,6 +2493,40 @@ notify pgrst, 'reload schema';`;
         if (entry.bust) busts.push(p.id);
         if (calc.isFlip7) flip7s.push(p.id);
       });
+      m.rounds.push({ number: m.rounds.length + 1, scores, meta: { busts, flip7s } });
+      m.flip7Draft = initFlip7Draft(m.players);
+      m.flip7ExpandedPid = m.players[0]?.id || null;
+      saveState(); render();
+      showToast(`Manche ${m.rounds.length} enregistrée !`, 'success');
+    }
+
+    // ---------- 8C. SKYJO (SAISIE MULTI-CHIFFRES FLUIDE + DOUBLEMENT OFFICIEL EN PLACE) ----------
+    function analyzeSkyjoRound(m) {
+      const d = m.skyjoDraft;
+      const parsed = {};
+      let allFilled = true;
+      m.players.forEach(p => {
+        const raw = d.scores[p.id];
+        if (raw === '' || raw === '-' || isNaN(Number(raw))) {
+          allFilled = false; parsed[p.id] = null;
+        } else {
+          parsed[p.id] = parseInt(raw, 10);
+        }
+      });
+      let shouldDouble = false;
+      let negativeProtected = false;
+      const fId = d.finisherId;
+      if (allFilled && fId && parsed[fId] !== null) {
+        const finisherScore = parsed[fId];
+        const someoneLowerOrEqual = m.players.some(p => p.id !== fId && parsed[p.id] <= finisherScore);
+        if (someoneLowerOrEqual) {
+          if (finisherScore > 0) shouldDouble = true;
+          else negativeProtected = true;
+        }
+      }
+      return { parsed, allFilled, shouldDouble, negativeProtected };
+    }
+
     function renderSkyjoAlertsHtml(m, analysis) {
       const d = m.skyjoDraft;
       const finisher = m.players.find(p => p.id === d.finisherId);
@@ -2671,8 +2701,9 @@ notify pgrst, 'reload schema';`;
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-[11px] font-bold text-slate-500">Tuiles (1 pt/u)</span>
                   <div class="flex items-center gap-1.5">
-                    ${m.game.allowNegative ? `<button type="button" onclick="toggleCustomSign('${p.id}')" class="w-10 h-11 rounded-xl bg-slate-200 hover:bg-slate-300 font-black text-slate-700 text-sm">+/-</button>` : ''}
-                    <input id="custom-input-${p.id}" type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(d.scores[p.id])}" placeholder="0" oninput="setCustomScore('${p.id}', this)" class="w-24 h-11 px-3 rounded-xl border border-slate-200 bg-white text-center font-black text-base outline-none focus:border-indigo-500" />
+                    <button onclick="stepCarc('roadTiles', -1, 1)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">−</button>
+                    <span class="w-7 text-center font-black text-sm">${d.roadTiles}</span>
+                    <button onclick="stepCarc('roadTiles', 1, 1)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">+</button>
                   </div>
                 </div>
                 <button onclick="addCarcAction('road')" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">Ajouter +${d.roadTiles} pts</button>
@@ -2716,7 +2747,7 @@ notify pgrst, 'reload schema';`;
 
             <div class="flex gap-2">
               <input type="text" value="${escapeHtml(d.customLabel)}" oninput="setCarcField('customLabel', this.value)" placeholder="Libellé (ex: Jardin, Auberge...)" class="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-bold outline-none focus:border-emerald-500" />
-              <input type="number" min="1" value="${d.customPts}" oninput="setCarcField('customPts', this.value)" placeholder="Pts" class="w-20 px-2.5 py-2.5 rounded-xl border border-slate-200 text-center text-xs font-black outline-none focus:border-emerald-500" />
+              <input type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(d.customPts)}" oninput="setCarcCustomPts(this)" placeholder="Pts" class="w-20 px-2.5 py-2.5 rounded-xl border border-slate-200 text-center text-xs font-black outline-none focus:border-emerald-500" />
               <button onclick="addCarcAction('custom')" class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold shrink-0">Ajouter</button>
             </div>
           ` : `
@@ -2758,6 +2789,12 @@ notify pgrst, 'reload schema';`;
     function setCarcMode(mode) { state.activeMatch.carcassonneDraft.mode = mode; saveState(); render(); }
     function setCarcPlayer(pid) { state.activeMatch.carcassonneDraft.activePid = pid; saveState(); render(); }
     function setCarcField(key, val) { state.activeMatch.carcassonneDraft[key] = val; saveState(); }
+    function setCarcCustomPts(el) {
+      const cleaned = String(el.value || '').replace(/[^0-9]/g, '');
+      if (el.value !== cleaned) el.value = cleaned;
+      state.activeMatch.carcassonneDraft.customPts = cleaned;
+      saveState();
+    }
     function stepCarc(key, delta, min = 0, max = 99) {
       const d = state.activeMatch.carcassonneDraft;
       d[key] = Math.min(max, Math.max(min, (Number(d[key]) || 0) + delta));
@@ -2843,7 +2880,7 @@ notify pgrst, 'reload schema';`;
       `;
     }
 
-    // ---------- 8D. JEUX PERSONNALISÉS ----------
+    // ---------- 8D. JEUX PERSONNALISÉS (SAISIE MULTI-CHIFFRES FLUIDE) ----------
     function renderCustomGamePanel(m) {
       const d = m.customDraft;
       const quickBtns = Array.isArray(m.game.quickButtons) ? m.game.quickButtons : [];
@@ -2859,15 +2896,29 @@ notify pgrst, 'reload schema';`;
                     <span class="font-extrabold text-sm text-slate-900">${escapeHtml(p.name)}</span>
                   </div>
                   <div class="flex items-center gap-1.5">
-                    ${m.game.allowNegative ? `<button onclick="toggleCustomSign('${p.id}')" class="w-10 h-11 rounded-xl bg-slate-200 hover:bg-slate-300 font-black text-slate-700 text-sm">+/-</button>` : ''}
-                    <input type="number" value="${d.scores[p.id]}" placeholder="0" oninput="setCustomScore('${p.id}', this.value)" class="w-24 h-11 px-3 rounded-xl border border-slate-200 bg-white text-center font-black text-base outline-none focus:border-indigo-500" />
+                    ${m.game.allowNegative ? `<button type="button" onclick="toggleCustomSign('${p.id}')" class="w-10 h-11 rounded-xl bg-slate-200 hover:bg-slate-300 font-black text-slate-700 text-sm">+/-</button>` : ''}
+                    <input id="custom-input-${p.id}" type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(d.scores[p.id])}" placeholder="0" oninput="setCustomScore('${p.id}', this)" class="w-24 h-11 px-3 rounded-xl border border-slate-200 bg-white text-center font-black text-base outline-none focus:border-indigo-500" />
                   </div>
                 </div>
                 ${quickBtns.length > 0 ? `
                   <div class="flex flex-wrap gap-1.5">
                     ${quickBtns.map(val => `
-                      <button onclick="addCustomQuick('${p.id}', ${val})" class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition ${
+                      <button type="button" onclick="addCustomQuick('${p.id}', ${val})" class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition ${
                         val >= 0 ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      }">${val > 0 ? `+${val}` : val}</button>
+                    `).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+          <button onclick="submitCustomRound()" class="w-full py-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm shadow-md shadow-indigo-200 transition">
+            Valider la manche ${m.rounds.length + 1} →
+          </button>
+        </div>
+      `;
+    }
+
     function setCustomScore(pid, el) {
       const allowNeg = Boolean(state.activeMatch.game.allowNegative);
       let cleaned = String(el.value || '').replace(allowNeg ? /[^0-9-]/g : /[^0-9]/g, '');
@@ -2894,7 +2945,9 @@ notify pgrst, 'reload schema';`;
       const cur = parseInt(state.activeMatch.customDraft.scores[pid], 10) || 0;
       const next = state.activeMatch.game.allowNegative ? cur + delta : Math.max(0, cur + delta);
       state.activeMatch.customDraft.scores[pid] = String(next);
-      saveState(); render();
+      const inputEl = document.getElementById(`custom-input-${pid}`);
+      if (inputEl) inputEl.value = String(next);
+      saveState();
     }
     function submitCustomRound() {
       const m = state.activeMatch;
@@ -2971,7 +3024,7 @@ notify pgrst, 'reload schema';`;
                   ${renderAvatar(p, 'w-8 h-8 text-xs')}
                   <span class="font-bold text-sm text-slate-800">${escapeHtml(p.name)}</span>
                 </div>
-                <input type="number" name="score_${p.id}" value="${r.scores[p.id] ?? 0}" class="w-24 px-3 py-2 rounded-xl border border-slate-200 text-center font-black outline-none focus:border-indigo-500" />
+                <input type="text" inputmode="numeric" autocomplete="off" name="score_${p.id}" value="${r.scores[p.id] ?? 0}" class="w-24 px-3 py-2 rounded-xl border border-slate-200 text-center font-black outline-none focus:border-indigo-500" />
               </div>
             `).join('')}
           </div>
@@ -3102,7 +3155,7 @@ notify pgrst, 'reload schema';`;
     }
 
     // =========================================================================
-    // 9. STATISTIQUES & TROPHÉES RIGOLOS
+    // 9. STATISTIQUES & 12 TROPHÉES RIGOLOS
     // =========================================================================
     function computeStats(filterGameId = 'all') {
       const filtered = filterGameId === 'all'
@@ -3274,7 +3327,6 @@ notify pgrst, 'reload schema';`;
               Aucune partie enregistrée pour ce jeu.
             </div>
           ` : `
-            <!-- Trophées rigolos -->
             <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
               ${trophies.map(t => `
                 <div class="bg-gradient-to-br ${t.tone} border rounded-3xl p-4 shadow-sm flex flex-col justify-between">
@@ -3290,7 +3342,6 @@ notify pgrst, 'reload schema';`;
               `).join('')}
             </div>
 
-            <!-- Graphique comparatif SVG horizontal -->
             <div class="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-3">
               <h3 class="text-sm font-extrabold uppercase tracking-wider text-slate-400">Victoires & Taux de réussite</h3>
               <svg class="w-full" viewBox="0 0 600 ${Math.max(60, data.players.length * 46)}" xmlns="http://www.w3.org/2000/svg">
@@ -3310,7 +3361,6 @@ notify pgrst, 'reload schema';`;
               </svg>
             </div>
 
-            <!-- Tableau complet des joueurs -->
             <div class="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm overflow-x-auto">
               <h3 class="text-sm font-extrabold uppercase tracking-wider text-slate-400 mb-3">Classement détaillé</h3>
               <table class="w-full text-sm text-left">
@@ -3492,7 +3542,8 @@ notify pgrst, 'reload schema';`;
     // 11. MODALE CLOUD, PARTAGE, EXPORT/IMPORT & RACCOURCI MOBILE
     // =========================================================================
     function openCloudModal() {
-      const baseUrl = window.location.origin !== 'null' ? `${window.location.origin}${window.location.pathname}` : 'https://votre-pseudo.github.io/reglement-de-points/';
+      const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+      const baseUrl = isHttp ? `${window.location.origin}${window.location.pathname}` : 'https://votre-pseudo.github.io/reglement-de-points/';
       const shareUrl = `${baseUrl}?room=${encodeURIComponent(cloud.roomId)}`;
       const statusBadge = cloud.status === 'connected'
         ? `<span class="px-2.5 py-1 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-700">● Connecté (${escapeHtml(cloud.roomId)})</span>`
@@ -3556,7 +3607,7 @@ notify pgrst, 'reload schema';`;
           <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
             <p class="font-extrabold text-slate-800">📱 Raccourci sur l'écran d'accueil</p>
             <p><strong>iPhone (Safari)</strong> : Partager → <em>Sur l'écran d'accueil</em>.</p>
-            <p><strong>Android (Chrome)</strong> : Menu ⋮ → <em>Ajouter à l'écran d'accueil</em>. Déposez <code>icon.png</code> à côté de <code>index.html</code> sur GitHub.</p>
+            <p><strong>Android (Chrome)</strong> : Menu ⋮ → <em>Ajouter à l'écran d'accueil</em>. Déposez <code>icon.png</code> et <code>manifest.json</code> à côté de <code>index.html</code> sur GitHub.</p>
           </div>
         </div>
       `, 'max-w-lg');
@@ -3617,10 +3668,10 @@ notify pgrst, 'reload schema';`;
     // =========================================================================
     function loadDemoData() {
       const demoPlayers = [
-        { id: 'demo_p1', name: 'Camille', color: 'indigo', photo: null, createdAt: Date.now() - 40000 },
-        { id: 'demo_p2', name: 'Lucas', color: 'emerald', photo: null, createdAt: Date.now() - 30000 },
-        { id: 'demo_p3', name: 'Léa', color: 'rose', photo: null, createdAt: Date.now() - 20000 },
-        { id: 'demo_p4', name: 'Hugo', color: 'amber', photo: null, createdAt: Date.now() - 10000 }
+        { id: 'demo_p1', name: 'Camille', color: 'indigo', photo: null, photoPos: { x: 50, y: 50, zoom: 1 }, createdAt: Date.now() - 40000 },
+        { id: 'demo_p2', name: 'Lucas', color: 'emerald', photo: null, photoPos: { x: 50, y: 50, zoom: 1 }, createdAt: Date.now() - 30000 },
+        { id: 'demo_p3', name: 'Léa', color: 'rose', photo: null, photoPos: { x: 50, y: 50, zoom: 1 }, createdAt: Date.now() - 20000 },
+        { id: 'demo_p4', name: 'Hugo', color: 'amber', photo: null, photoPos: { x: 50, y: 50, zoom: 1 }, createdAt: Date.now() - 10000 }
       ];
       demoPlayers.forEach(dp => {
         if (!state.players.some(p => p.id === dp.id)) state.players.push(dp);
