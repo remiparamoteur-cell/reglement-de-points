@@ -291,7 +291,8 @@ notify pgrst, 'reload schema';`;
       qwirkle: './qwirkle.webp',
       flip7: './flip7.webp',
       skyjo: './skyjo.webp',
-      carcassonne: './carcassonne.webp'
+      carcassonne: './carcassonne.webp',
+      skullking: './skullking.webp'
     };
 
     const ACCENT_COLORS = [
@@ -362,7 +363,23 @@ notify pgrst, 'reload schema';`;
         photo: null,
         photoPos: { x: 50, y: 50, zoom: 1 }
       }
+    ],},
+      {
+        id: 'skullking',
+        name: 'Skull King',
+        type: 'skullking',
+        isBuiltin: true,
+        color: 'violet',
+        winRule: 'highest',
+        targetScore: 0,
+        allowNegative: true,
+        quickButtons: [],
+        rulesNote: '10 manches (1 à 10 cartes). Pari > 0 réussi : +20 pts/pli + bonus. Pari > 0 raté : -10 pts par pli d’écart (0 bonus). Pari 0 réussi : +10 × manche (+ bonus éventuel). Pari 0 raté : -10 × manche (0 bonus). Bonus : 14 couleur (+10), 14 noir (+20), Sirène par Pirate (+20), Pirate par Skull King (+30), Skull King par Sirène (+40), Butin (+20).',
+        photo: null,
+        photoPos: { x: 50, y: 50, zoom: 1 }
+      }
     ];
+;
 
     // =========================================================================
     // 2. ÉTAT LOCAL & PERSISTANCE HORS-LIGNE
@@ -1105,6 +1122,13 @@ notify pgrst, 'reload schema';`;
           <div class="w-full ${heightClass} bg-gradient-to-br from-sky-600 via-emerald-600 to-amber-600 flex items-center justify-center gap-2.5">
             <span class="text-3xl drop-shadow">🏰</span>
             <span class="px-3 py-1 rounded-xl bg-white/20 backdrop-blur-sm border border-white/30 text-white font-black text-lg tracking-wide shadow">CARCASSONNE</span>
+          </div>`;
+      }
+if (game.type === 'skullking') {
+        return `
+          <div class="w-full ${heightClass} bg-gradient-to-br from-slate-900 via-purple-950 to-amber-900 flex items-center justify-center gap-2.5">
+            <span class="text-3xl drop-shadow">🏴‍☠️</span>
+            <span class="px-3 py-1 rounded-xl bg-white/15 backdrop-blur-sm border border-amber-300/40 text-amber-200 font-black text-lg tracking-wide shadow">SKULL KING</span>
           </div>`;
       }
       const c = getColorObj(game.color);
@@ -2089,7 +2113,11 @@ notify pgrst, 'reload schema';`;
       players.forEach(p => { scores[p.id] = ''; });
       return { scores };
     }
-
+function initSkullKingDraft(players) {
+      const draft = {};
+      players.forEach(p => { draft[p.id] = { bid: 0, won: 0, bonus: 0 }; });
+      return draft;
+    }
     function initCarcassonneDraft(players) {
       return {
         mode: 'play',
@@ -2126,7 +2154,8 @@ notify pgrst, 'reload schema';`;
         flip7ExpandedPid: players[0]?.id || null,
         skyjoDraft: initSkyjoDraft(players),
         customDraft: initCustomDraft(players),
-        carcassonneDraft: initCarcassonneDraft(players)
+        carcassonneDraft: initCarcassonneDraft(players),
+        skullKingDraft: initSkullKingDraft(players)
       };
       saveState();
       navigate('match');
@@ -2221,10 +2250,11 @@ notify pgrst, 'reload schema';`;
             }).join('')}
           </div>
 
-          ${m.game.type === 'qwirkle' ? renderQwirklePanel(m) :
+         ${m.game.type === 'qwirkle' ? renderQwirklePanel(m) :
             m.game.type === 'flip7' ? renderFlip7Panel(m) :
             m.game.type === 'skyjo' ? renderSkyjoPanel(m) :
             m.game.type === 'carcassonne' ? renderCarcassonnePanel(m) :
+            m.game.type === 'skullking' ? renderSkullKingPanel(m) :
             renderCustomGamePanel(m)}
 
           ${m.game.type === 'carcassonne' ? renderCarcassonneLog(m) : renderHistoryTable(m)}
@@ -2879,7 +2909,170 @@ notify pgrst, 'reload schema';`;
         </div>
       `;
     }
+// ---------- 8C-TER. SKULL KING (10 MANCHES, PARIS, PLIS & BONUS OFFICIELS) ----------
+    function computeSkullKingPlayer(entry, roundNum) {
+      const bid = Number(entry?.bid) || 0;
+      const won = Number(entry?.won) || 0;
+      const bonus = Number(entry?.bonus) || 0;
+      const exact = bid === won;
 
+      if (bid === 0) {
+        if (exact) {
+          const base = roundNum * 10;
+          return {
+            total: base + bonus,
+            exact: true,
+            appliedBonus: bonus,
+            detail: `Pari 0 réussi (+${base}${bonus ? ` +${bonus} bonus` : ''})`
+          };
+        }
+        const malus = -roundNum * 10;
+        return { total: malus, exact: false, appliedBonus: 0, detail: `Pari 0 raté (${malus} pts)` };
+      }
+
+      if (exact) {
+        const base = bid * 20;
+        return {
+          total: base + bonus,
+          exact: true,
+          appliedBonus: bonus,
+          detail: `Pari ${bid} exact (+${base}${bonus ? ` +${bonus} bonus` : ''})`
+        };
+      }
+      const diff = Math.abs(bid - won);
+      const malus = -diff * 10;
+      return { total: malus, exact: false, appliedBonus: 0, detail: `Écart de ${diff} pli${diff > 1 ? 's' : ''} (${malus} pts)` };
+    }
+
+    function renderSkullKingPanel(m) {
+      if (!m.skullKingDraft) m.skullKingDraft = initSkullKingDraft(m.players);
+      const roundNum = m.rounds.length + 1;
+      const totalWon = m.players.reduce((sum, p) => sum + (Number(m.skullKingDraft[p.id]?.won) || 0), 0);
+      const tricksMatch = totalWon === roundNum;
+
+      const bonusButtons = [
+        { label: '+10 (14)', val: 10 },
+        { label: '+20 (14🏴)', val: 20 },
+        { label: '+20 (🧜‍♀️)', val: 20 },
+        { label: '+30 (🏴‍☠️)', val: 30 },
+        { label: '+40 (💀)', val: 40 },
+        { label: '+20 (💰)', val: 20 }
+      ];
+
+      return `
+        <div class="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-4">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 class="text-base font-extrabold text-slate-900">Manche ${roundNum} / 10 — Skull King</h3>
+              <p class="text-xs font-semibold text-slate-500">${roundNum} carte${roundNum > 1 ? 's' : ''} distribuée${roundNum > 1 ? 's' : ''}</p>
+            </div>
+            <span class="px-3 py-1.5 rounded-xl text-xs font-extrabold ${
+              tricksMatch ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'
+            }">Plis saisis : ${totalWon} / ${roundNum}</span>
+          </div>
+
+          <div class="space-y-3">
+            ${m.players.map(p => {
+              const d = m.skullKingDraft[p.id] || { bid: 0, won: 0, bonus: 0 };
+              const calc = computeSkullKingPlayer(d, roundNum);
+              return `
+                <div class="p-3.5 rounded-2xl border-2 space-y-3 transition ${
+                  calc.exact ? 'bg-emerald-50/30 border-emerald-200' : 'bg-rose-50/25 border-rose-200/80'
+                }">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      ${renderAvatar(p, 'w-9 h-9 text-xs')}
+                      <div class="min-w-0">
+                        <p class="font-extrabold text-sm text-slate-900 truncate">${escapeHtml(p.name)}</p>
+                        <p class="text-[11px] font-bold truncate ${calc.exact ? 'text-emerald-700' : 'text-rose-600'}">${escapeHtml(calc.detail)}</p>
+                      </div>
+                    </div>
+                    <span class="text-xl font-black shrink-0 ${calc.total >= 0 ? 'text-emerald-600' : 'text-rose-600'}">
+                      ${calc.total >= 0 ? `+${calc.total}` : calc.total}
+                    </span>
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-2.5">
+                    <div class="bg-white rounded-xl p-2 border border-slate-200 flex items-center justify-between">
+                      <span class="text-[11px] font-extrabold text-slate-500 pl-1">Pari</span>
+                      <div class="flex items-center gap-1.5">
+                        <button type="button" onclick="stepSkullKing('${p.id}', 'bid', -1, ${roundNum})" class="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 font-black">−</button>
+                        <span class="w-6 text-center font-black text-sm text-indigo-700">${d.bid}</span>
+                        <button type="button" onclick="stepSkullKing('${p.id}', 'bid', 1, ${roundNum})" class="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 font-black">+</button>
+                      </div>
+                    </div>
+
+                    <div class="bg-white rounded-xl p-2 border border-slate-200 flex items-center justify-between">
+                      <span class="text-[11px] font-extrabold text-slate-500 pl-1">Plis</span>
+                      <div class="flex items-center gap-1.5">
+                        <button type="button" onclick="stepSkullKing('${p.id}', 'won', -1, ${roundNum})" class="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 font-black">−</button>
+                        <span class="w-6 text-center font-black text-sm text-slate-900">${d.won}</span>
+                        <button type="button" onclick="stepSkullKing('${p.id}', 'won', 1, ${roundNum})" class="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 font-black">+</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="space-y-1.5 ${calc.exact ? '' : 'opacity-45'}">
+                    <div class="flex items-center justify-between text-[11px] font-bold text-slate-500">
+                      <span>Bonus ${calc.exact ? `(actuel : +${d.bonus} pts)` : '(comptés uniquement si pari exact)'}</span>
+                      ${d.bonus > 0 ? `<button type="button" onclick="resetSkullKingBonus('${p.id}')" class="text-rose-600 font-extrabold hover:underline">↺ 0</button>` : ''}
+                    </div>
+                    <div class="flex flex-wrap gap-1.5">
+                      ${bonusButtons.map(b => `
+                        <button type="button" onclick="addSkullKingBonus('${p.id}', ${b.val})" class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-purple-50 hover:text-purple-700 text-[11px] font-extrabold transition">${b.label}</button>
+                      `).join('')}
+                      ${d.bonus >= 10 ? `<button type="button" onclick="addSkullKingBonus('${p.id}', -10)" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 text-[11px] font-extrabold">−10</button>` : ''}
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <button onclick="submitSkullKingRound()" class="w-full py-4 rounded-2xl bg-gradient-to-r from-slate-900 via-purple-900 to-indigo-900 hover:brightness-110 text-white font-extrabold text-sm shadow-md transition">
+            Valider la manche ${roundNum} →
+          </button>
+        </div>
+      `;
+    }
+
+    function stepSkullKing(pid, field, delta, maxVal) {
+      const d = state.activeMatch.skullKingDraft[pid];
+      d[field] = Math.min(maxVal, Math.max(0, (Number(d[field]) || 0) + delta));
+      saveState(); render();
+    }
+
+    function addSkullKingBonus(pid, delta) {
+      const d = state.activeMatch.skullKingDraft[pid];
+      d.bonus = Math.max(0, (Number(d.bonus) || 0) + delta);
+      saveState(); render();
+    }
+
+    function resetSkullKingBonus(pid) {
+      state.activeMatch.skullKingDraft[pid].bonus = 0;
+      saveState(); render();
+    }
+
+    function submitSkullKingRound() {
+      const m = state.activeMatch;
+      const roundNum = m.rounds.length + 1;
+      const scores = {};
+      const exactPids = [];
+      const bonuses = {};
+      m.players.forEach(p => {
+        const calc = computeSkullKingPlayer(m.skullKingDraft[p.id], roundNum);
+        scores[p.id] = calc.total;
+        if (calc.exact) exactPids.push(p.id);
+        if (calc.appliedBonus > 0) bonuses[p.id] = calc.appliedBonus;
+      });
+      m.rounds.push({ number: roundNum, scores, meta: { exactPids, bonuses } });
+      m.skullKingDraft = initSkullKingDraft(m.players);
+      if (m.liveReady) m.liveReady = {};
+      saveState();
+      if (typeof publishLiveMatchMeta === 'function') publishLiveMatchMeta();
+      render();
+      showToast(`Manche ${roundNum} enregistrée !`, 'success');
+    }
     // ---------- 8D. JEUX PERSONNALISÉS (SAISIE MULTI-CHIFFRES FLUIDE) ----------
     function renderCustomGamePanel(m) {
       const d = m.customDraft;
@@ -2971,7 +3164,8 @@ notify pgrst, 'reload schema';`;
       if (gameType === 'flip7' && meta.flip7s?.includes(pid)) out += `<span title="Flip 7 (+15)" class="ml-0.5 text-[10px]">🎰</span>`;
       if (gameType === 'flip7' && meta.busts?.includes(pid)) out += `<span title="Bust" class="ml-0.5 text-[10px] px-1 rounded bg-rose-100 text-rose-600">💥</span>`;
       if (gameType === 'skyjo' && meta.finisherId === pid && meta.doubled) out += `<span title="Doublé ×2" class="ml-0.5 text-[10px] px-1 rounded bg-rose-100 text-rose-600">×2</span>`;
-      return out;
+      if (gameType === 'skullking' && meta.exactPids?.includes(pid)) out += `<span title="Pari exact" class="ml-0.5 text-[10px]">⚓</span>`;
+return out;
     }
 
     function renderHistoryTable(m) {
@@ -3054,12 +3248,7 @@ notify pgrst, 'reload schema';`;
     function toggleMatchRules() { state.activeMatch.showRules = !state.activeMatch.showRules; render(); }
 
     function finishAndSaveMatch() {
-      const m = state.activeMatch;
-      if (!m) return;
-      if (m.rounds.length === 0) {
-        confirmAbandonMatch();
-        return;
-      }
+      const extraMeta = { qwirkles: {}, busts: {}, flip7s: {}, skyjoDoubles: {}, carcFields: {}, skExactBids: {}, skBonuses: {} };
 
       const ranking = getSortedRanking(m);
       const extraMeta = { qwirkles: {}, busts: {}, flip7s: {}, skyjoDoubles: {}, carcFields: {} };
@@ -3082,6 +3271,13 @@ notify pgrst, 'reload schema';`;
         }
         if (r.meta.fieldPts > 0 && r.meta.playerId) {
           extraMeta.carcFields[r.meta.playerId] = (extraMeta.carcFields[r.meta.playerId] || 0) + r.meta.fieldPts;
+        }if (Array.isArray(r.meta.exactPids)) {
+          r.meta.exactPids.forEach(pid => { extraMeta.skExactBids[pid] = (extraMeta.skExactBids[pid] || 0) + 1; });
+        }
+        if (r.meta.bonuses) {
+          Object.entries(r.meta.bonuses).forEach(([pid, pts]) => {
+            extraMeta.skBonuses[pid] = (extraMeta.skBonuses[pid] || 0) + pts;
+          });
         }
       });
 
@@ -3226,6 +3422,8 @@ notify pgrst, 'reload schema';`;
             st.busts += (m.extraMeta.busts?.[r.playerId] || 0);
             st.skyjoDoubles += (m.extraMeta.skyjoDoubles?.[r.playerId] || 0);
             st.carcFields += (m.extraMeta.carcFields?.[r.playerId] || 0);
+st.skExactBids += (m.extraMeta.skExactBids?.[r.playerId] || 0);
+            st.skBonuses += (m.extraMeta.skBonuses?.[r.playerId] || 0);
           }
 
           if (!isLowest) {
@@ -3283,6 +3481,9 @@ notify pgrst, 'reload schema';`;
       const skyjoVictim = topBy(p => p.skyjoDoubles, 1);
       const carcLord = topBy(p => p.carcWins, 1);
       const peasantKing = topBy(p => p.carcFields, 1);
+const pirateCaptain = topBy(p => p.skExactBids, 1);
+      const bountyHunter = topBy(p => p.skBonuses, 1);
+
 
       const trophies = [
         boss && { icon: '👑', title: 'Le Boss', who: boss.name, detail: `${boss.winRate}% de victoires (${boss.wins} V)`, tone: 'from-amber-50 to-orange-50 border-amber-200' },
@@ -3297,6 +3498,8 @@ notify pgrst, 'reload schema';`;
         skyjoVictim && { icon: '😱', title: 'Doublé au Skyjo', who: skyjoVictim.name, detail: `Doublé ${skyjoVictim.skyjoDoubles}× au Skyjo`, tone: 'from-sky-50 to-cyan-50 border-sky-200' },
         carcLord && { icon: '🏰', title: 'Seigneur de Carcassonne', who: carcLord.name, detail: `${carcLord.carcWins} victoire${carcLord.carcWins > 1 ? 's' : ''}`, tone: 'from-emerald-50 to-teal-50 border-emerald-200' },
         peasantKing && { icon: '🌾', title: 'Roi des Paysans', who: peasantKing.name, detail: `${peasantKing.carcFields} pts de prés`, tone: 'from-lime-50 to-emerald-50 border-lime-200' }
+pirateCaptain && { icon: '🏴‍☠️', title: 'Capitaine Pirate', who: pirateCaptain.name, detail: `${pirateCaptain.skExactBids} paris exacts`, tone: 'from-purple-50 to-indigo-50 border-purple-200' },
+        bountyHunter && { icon: '💰', title: 'Chasseur de Primes', who: bountyHunter.name, detail: `+${bountyHunter.skBonuses} pts de bonus`, tone: 'from-amber-50 to-yellow-50 border-amber-200' }
       ].filter(Boolean);
 
       const maxWins = Math.max(1, ...data.players.map(p => p.wins));
