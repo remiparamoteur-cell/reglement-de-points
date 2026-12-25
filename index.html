@@ -810,7 +810,26 @@ await pullLiveRoom();
         m.customDraft.scores[pid] = slice.score ?? '';
       }
     }
+function tryAutoSubmitLiveRound() {
+      const m = state.activeMatch;
+      if (!m || !Array.isArray(m.players) || m.players.length === 0) return false;
+      const t = m.game.type;
+      if (t === 'carcassonne' || t === 'uno') return false;
 
+      const allReady = m.players.every(p => Boolean(m.liveReady?.[p.id]));
+      if (!allReady) return false;
+
+      const roundKey = `${m.liveId}_${m.rounds.length}`;
+      if (m._lastAutoSubmitKey === roundKey) return false;
+      m._lastAutoSubmitKey = roundKey;
+
+      if (t === 'qwirkle') submitQwirkleRound();
+      else if (t === 'flip7') submitFlip7Round();
+      else if (t === 'skyjo') submitSkyjoRound();
+      else if (t === 'skullking') submitSkullKingRound();
+      else submitCustomRound();
+      return true;
+    }
     async function pushMyLiveEntry(pid) {
       const m = state.activeMatch;
       if (!m || !pid || pid === 'all') {
@@ -844,7 +863,9 @@ await pullLiveRoom();
         saveState();
         render();
         const p = m.players.find(x => x.id === pid);
-        showToast(`Score de ${p?.name || 'joueur'} envoyé à la table !`, 'success');
+        if (!tryAutoSubmitLiveRound()) {
+          showToast(`Score de ${p?.name || 'joueur'} envoyé à la table !`, 'success');
+        }
       } catch (err) {
         showToast('Erreur envoi du score en direct.', 'error');
       }
@@ -921,6 +942,9 @@ m.flip7ExpandedPid = (state.myLivePlayerId && state.myLivePlayerId !== 'all') ? 
             updateLiveReadyBadgesInPlace();
           } else {
             render();
+          }
+if (state.myLivePlayerId === 'all' || state.myLivePlayerId === m.players[0]?.id) {
+            setTimeout(() => tryAutoSubmitLiveRound(), 400);
           }
         } else {
           render();
