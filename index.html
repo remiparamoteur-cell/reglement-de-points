@@ -347,7 +347,7 @@ uno: './uno.webp'
         targetScore: 100,
         allowNegative: true,
         quickButtons: [],
-        rulesNote: 'Le score le plus BAS gagne ! Fin dès qu’un joueur atteint 100 pts. Règle du doublement : si le joueur qui finit la manche en premier n’a PAS le score strictement le plus bas ET que son score est positif (> 0), son score est doublé (×2). Un score ≤ 0 n’est jamais doublé.',
+       rulesNote: 'Le score le plus BAS gagne ! Fin dès qu’un joueur atteint 100 pts. Règle du doublement : si un autre joueur a un score inférieur OU ÉGAL à celui qui finit en premier (et que ce score est positif), il est doublé (×2). Un score négatif ou nul n’est jamais doublé.',
         photo: null,
         photoPos: { x: 50, y: 50, zoom: 1 }
       },
@@ -800,11 +800,12 @@ await pullLiveRoom();
       const t = m.game.type;
       if (t === 'qwirkle' && m.qwirkleDraft) m.qwirkleDraft[pid] = { ...slice };
       else if (t === 'flip7' && m.flip7Draft) m.flip7Draft[pid] = { ...slice };
-      else if (t === 'skyjo' && m.skyjoDraft) {
+     else if (t === 'skyjo' && m.skyjoDraft) {
         if (!m.skyjoDraft.entries) m.skyjoDraft.entries = {};
         m.skyjoDraft.entries[pid] = slice.entry ? { ...slice.entry } : { cards: [], manualMode: false, directScore: '' };
         if (slice.isFinisher) m.skyjoDraft.finisherId = pid;
-            } else if (t === 'skullking' && m.skullKingDraft) {
+        else if (m.skyjoDraft.finisherId === pid) m.skyjoDraft.finisherId = null;
+      } else if (t === 'skullking' && m.skullKingDraft) {
         m.skullKingDraft[pid] = { ...slice };
       } else if (m.customDraft) {
         m.customDraft.scores[pid] = slice.score ?? '';
@@ -936,7 +937,12 @@ m.flip7ExpandedPid = (state.myLivePlayerId && state.myLivePlayerId !== 'all') ? 
             applyPlayerDraftSlice(m, entry.playerId, entry.slice);
             m.liveReady[entry.playerId] = true;
           });
-
+if (m.game.type === 'skyjo' && m.skyjoDraft) {
+            const finRow = data.find(r => r.id === `skyjo_finisher_${meta.liveId}_r${roundNum}`);
+            if (finRow?.data) {
+              m.skyjoDraft.finisherId = finRow.data.finisherId || null;
+            }
+          }
           saveState();
           if (isTyping) {
             updateLiveReadyBadgesInPlace();
@@ -2458,7 +2464,7 @@ if (game.type === 'uno') {
       const entries = {};
       players.forEach(p => { entries[p.id] = { cards: [], manualMode: false, directScore: '' }; });
       return {
-        finisherId: players[0]?.id || null,
+        finisherId: null,
         expandedPid: (state.myLivePlayerId && state.myLivePlayerId !== 'all') ? state.myLivePlayerId : (players[0]?.id || null),
         entries
       };
@@ -2958,7 +2964,7 @@ if (m.liveReady) m.liveReady = {};
         return `
           <div class="bg-rose-50 border-2 border-rose-300 rounded-2xl p-3.5 flex items-center gap-2.5 text-rose-900 text-xs font-extrabold animate-pop">
             <span class="text-lg">⚠️</span>
-            <span>${escapeHtml(finisher?.name)} n'a pas le score strictement le plus bas ! Son score positif est doublé : ${analysis.parsed[d.finisherId]} → ${analysis.parsed[d.finisherId] * 2} pts (×2 Doublé !).</span>
+           <span>Un autre joueur a un score inférieur ou égal à ${escapeHtml(finisher?.name)} ! Son score positif est doublé : ${analysis.parsed[d.finisherId]} → ${analysis.parsed[d.finisherId] * 2} pts (×2 Doublé !).</span>
           </div>`;
       }
       if (analysis.negativeProtected) {
@@ -3026,9 +3032,15 @@ if (m.liveReady) m.liveReady = {};
                       <div class="min-w-0">
                         <div class="flex items-center gap-1.5 flex-wrap">
                           <p class="font-extrabold text-sm text-slate-900 truncate">${escapeHtml(p.name)}</p>
-                          <button type="button" onclick="event.stopPropagation(); setSkyjoFinisher('${p.id}')" class="text-[10px] font-extrabold px-2 py-0.5 rounded-lg transition ${
-                            isFinisher ? 'bg-sky-600 text-white' : 'bg-slate-200/80 text-slate-500 hover:bg-slate-200'
-                          }">${isFinisher ? '🏁 A fini en 1er' : 'Fini 1er ?'}</button>
+                         ${isFinisher ? `
+                            <button type="button" onclick="event.stopPropagation(); setSkyjoFinisher('${p.id}')" class="text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white shadow-sm transition">
+                              🏁 A fini en 1er ✕
+                            </button>
+                          ` : !d.finisherId ? `
+                            <button type="button" onclick="event.stopPropagation(); setSkyjoFinisher('${p.id}')" class="text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg bg-white border border-sky-300 text-sky-700 hover:bg-sky-50 transition">
+                              🏁 Fini en 1er ?
+                            </button>
+                          ` : ''}
                         </div>
                         <p id="skyjo-summary-${p.id}" class="text-[11px] font-bold text-slate-500 truncate mt-0.5">${escapeHtml(calc.summary)}</p>
                       </div>
@@ -3103,7 +3115,29 @@ if (m.liveReady) m.liveReady = {};
       state.activeMatch.skyjoDraft.expandedPid = state.activeMatch.skyjoDraft.expandedPid === pid ? null : pid;
       render();
     }
-    function setSkyjoFinisher(pid) { state.activeMatch.skyjoDraft.finisherId = pid; saveState(); render(); }
+    async function setSkyjoFinisher(pid) {
+      const m = state.activeMatch;
+      if (!m || !m.skyjoDraft) return;
+      const nextId = m.skyjoDraft.finisherId === pid ? null : pid;
+      m.skyjoDraft.finisherId = nextId;
+      saveState();
+      render();
+
+      if (cloud.client) {
+        if (!m.liveId) await publishLiveMatchMeta('active');
+        const roundNum = m.rounds.length + 1;
+        try {
+          await cloud.client.from('st_live').upsert({
+            room_id: cloud.roomId,
+            id: `skyjo_finisher_${m.liveId}_r${roundNum}`,
+            data: { liveId: m.liveId, round: roundNum, finisherId: nextId, updatedAt: Date.now() },
+            updated_at: new Date().toISOString()
+          });
+        } catch (err) {
+          console.warn('Sync finisher Skyjo échouée:', err);
+        }
+      }
+    }
     function toggleSkyjoManual(pid) {
       const e = state.activeMatch.skyjoDraft.entries[pid];
       e.manualMode = !e.manualMode;
@@ -3585,7 +3619,7 @@ return out;
                 <th class="py-2 pl-2 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-100">
+           <tbody class="divide-y divide-slate-100">
               ${[...m.rounds].map((r, realIdx) => ({ r, realIdx })).reverse().map(({ r, realIdx }) => `
                 <tr>
                   <td class="py-2.5 pr-2 font-bold text-slate-400 text-xs">${r.number}</td>
@@ -3999,9 +4033,11 @@ const pirateCaptain = topBy(p => p.skExactBids, 1);
                     <th class="py-2 px-2 text-center">Victoires</th>
                     <th class="py-2 px-2 text-center">% Victoire</th>
                     <th class="py-2 px-2 text-center">Podiums</th>
-                    <th class="py-2 px-2 text-center">Dernier</th>
-                    <th class="py-2 px-2 text-center">Moyenne</th>
-                    <th class="py-2 pl-2 text-right">Record</th>
+                   <th class="py-2 px-2 text-center">Dernier</th>
+                    ${state.statsFilterGameId !== 'all' ? `
+                      <th class="py-2 px-2 text-center">Moyenne</th>
+                      <th class="py-2 pl-2 text-right">Record</th>
+                    ` : ''}
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
@@ -4018,8 +4054,10 @@ const pirateCaptain = topBy(p => p.skExactBids, 1);
                       <td class="py-3 px-2 text-center font-bold text-emerald-600">${p.winRate}%</td>
                       <td class="py-3 px-2 text-center font-bold text-slate-600">${p.podiums}</td>
                       <td class="py-3 px-2 text-center font-bold text-rose-500">${p.lasts}</td>
-                      <td class="py-3 px-2 text-center font-bold text-slate-600">${p.avgScore}</td>
-                      <td class="py-3 pl-2 text-right font-black text-slate-900">${p.bestScore ?? '-'}</td>
+                      ${state.statsFilterGameId !== 'all' ? `
+                        <td class="py-3 px-2 text-center font-bold text-slate-600">${p.avgScore}</td>
+                        <td class="py-3 pl-2 text-right font-black text-slate-900">${p.bestScore ?? '-'}</td>
+                      ` : ''}
                     </tr>
                   `).join('')}
                 </tbody>
