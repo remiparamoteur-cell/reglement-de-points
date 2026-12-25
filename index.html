@@ -292,8 +292,10 @@ notify pgrst, 'reload schema';`;
       flip7: './flip7.webp',
       skyjo: './skyjo.webp',
       carcassonne: './carcassonne.webp',
-      skullking: './skullking.webp'
+      skullking: './skullking.webp',
+uno: './uno.webp'
     };
+   
 
     const ACCENT_COLORS = [
       { id: 'indigo', hex: '#4f46e5', bg: 'bg-indigo-500', ring: 'ring-indigo-500', light: 'bg-indigo-50 text-indigo-700', grad: 'from-indigo-600 to-violet-600' },
@@ -375,6 +377,20 @@ notify pgrst, 'reload schema';`;
         allowNegative: true,
         quickButtons: [],
         rulesNote: '10 manches (1 à 10 cartes). Pari > 0 réussi : +20 pts/pli + bonus. Pari > 0 raté : -10 pts par pli d’écart (0 bonus). Pari 0 réussi : +10 × manche (+ bonus éventuel). Pari 0 raté : -10 × manche (0 bonus). Bonus : 14 couleur (+10), 14 noir (+20), Sirène par Pirate (+20), Pirate par Skull King (+30), Skull King par Sirène (+40), Butin (+20).',
+        photo: null,
+        photoPos: { x: 50, y: 50, zoom: 1 }
+      },
+{
+        id: 'uno',
+        name: 'Uno',
+        type: 'uno',
+        isBuiltin: true,
+        color: 'rose',
+        winRule: 'highest',
+        targetScore: 0,
+        allowNegative: false,
+        quickButtons: [],
+        rulesNote: 'Mode simple : 1 clic sur le joueur qui vide sa main en premier = +1 manche gagnée. Cliquez sur Terminer en haut à droite quand vous arrêtez de jouer.',
         photo: null,
         photoPos: { x: 50, y: 50, zoom: 1 }
       }
@@ -753,12 +769,12 @@ await pullLiveRoom();
       }
     }
 
-    async function clearLiveMatch(status = 'finished') {
+    async function clearLiveMatch(status = 'finished', finalMatch = null) {
       if (!cloud.client) return;
       try {
         const meta = state.activeMatch
-          ? { liveId: state.activeMatch.liveId, status, game: state.activeMatch.game, players: state.activeMatch.players, rounds: state.activeMatch.rounds, updatedAt: Date.now() }
-          : { liveId: null, status, updatedAt: Date.now() };
+          ? { liveId: state.activeMatch.liveId, status, finalMatch, game: state.activeMatch.game, players: state.activeMatch.players, rounds: state.activeMatch.rounds, updatedAt: Date.now() }
+          : { liveId: null, status, finalMatch, updatedAt: Date.now() };
         await cloud.client.from('st_live').upsert({
           room_id: cloud.roomId,
           id: 'match_meta',
@@ -849,9 +865,18 @@ await pullLiveRoom();
           state.liveSession = null;
           if (state.activeMatch?.liveId && meta?.liveId === state.activeMatch.liveId && meta?.status === 'finished') {
             state.activeMatch = null;
+            if (meta.finalMatch && !state.matches.some(x => x.id === meta.finalMatch.id)) {
+              state.matches.unshift(meta.finalMatch);
+            }
             saveState();
-            showToast('Partie clôturée ! Historique mis à jour.', 'info');
-            navigate('history');
+            render();
+            if (meta.finalMatch) {
+              launchConfetti();
+              openVictoryPodiumModal(meta.finalMatch);
+            } else {
+              showToast('Partie abandonnée.', 'info');
+              navigate('games');
+            }
             return;
           }
           if (state.view !== 'match') render();
@@ -868,6 +893,7 @@ await pullLiveRoom();
             if (m.game.type !== 'carcassonne') {
               m.qwirkleDraft = initQwirkleRoundDraft(m.players);
               m.flip7Draft = initFlip7Draft(m.players);
+m.flip7ExpandedPid = (state.myLivePlayerId && state.myLivePlayerId !== 'all') ? state.myLivePlayerId : (m.players[0]?.id || null);
               m.skyjoDraft = initSkyjoDraft(m.players);
               m.skullKingDraft = initSkullKingDraft(m.players);
               m.customDraft = initCustomDraft(m.players);
@@ -930,11 +956,13 @@ await pullLiveRoom();
     function setMyLivePlayer(pid) {
       state.myLivePlayerId = pid;
       try { sessionStorage.setItem('rdp_my_pid', pid); } catch (e) {}
-      if (state.activeMatch?.game?.type === 'flip7' && pid !== 'all') {
-        state.activeMatch.flip7ExpandedPid = pid;
+      if (state.activeMatch?.game?.type === 'flip7') {
+        state.activeMatch.flip7ExpandedPid = pid !== 'all' ? pid : (state.activeMatch.players[0]?.id || null);
+        saveState();
       }
       if (state.activeMatch?.game?.type === 'carcassonne' && pid !== 'all') {
         state.activeMatch.carcassonneDraft.activePid = pid;
+        saveState();
       }
       render();
     }
@@ -974,7 +1002,7 @@ await pullLiveRoom();
       if (cloud.status !== 'connected') return '';
       const myPid = state.myLivePlayerId;
       const myPlayer = m.players.find(p => p.id === myPid);
-      const isCarc = m.game.type === 'carcassonne';
+      const isCarc = m.game.type === 'carcassonne' || m.game.type === 'uno';
       const readyCount = m.players.filter(p => m.liveReady?.[p.id]).length;
 
       return `
@@ -1002,7 +1030,7 @@ await pullLiveRoom();
             }).join('')}
           </div>
 
-          ${!isCarc && myPlayer ? `
+          ${!isCarc && m.game.type !== 'flip7' && myPlayer ? `
             <button type="button" onclick="pushMyLiveEntry('${myPlayer.id}')" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-sm transition">
               📡 Envoyer le score de ${escapeHtml(myPlayer.name)} à la table
             </button>
@@ -1416,6 +1444,12 @@ if (game.type === 'skullking') {
           <div class="w-full ${heightClass} bg-gradient-to-br from-slate-900 via-purple-950 to-amber-900 flex items-center justify-center gap-2.5">
             <span class="text-3xl drop-shadow">🏴‍☠️</span>
             <span class="px-3 py-1 rounded-xl bg-white/15 backdrop-blur-sm border border-amber-300/40 text-amber-200 font-black text-lg tracking-wide shadow">SKULL KING</span>
+          </div>`;
+      }
+if (game.type === 'uno') {
+        return `
+          <div class="w-full ${heightClass} bg-gradient-to-br from-rose-600 via-red-600 to-amber-500 flex items-center justify-center gap-1.5">
+            <span class="px-3 py-1.5 rounded-xl bg-amber-400 text-red-900 font-black text-2xl tracking-wider -rotate-6 shadow border-2 border-white">UNO</span>
           </div>`;
       }
       const c = getColorObj(game.color);
@@ -2409,18 +2443,7 @@ function initSkullKingDraft(players) {
     }
     function initCarcassonneDraft(players) {
       return {
-        mode: 'play',
-        activePid: players[0]?.id || null,
-        roadTiles: 2,
-        cityTiles: 2,
-        cityShields: 0,
-        customPts: '',
-        customLabel: '',
-        finalRoadTiles: 0,
-        finalCityTiles: 0,
-        finalCityShields: 0,
-        finalAbbeyTiles: 0,
-        finalFieldCities: 0
+        order: players.map(p => p.id)
       };
     }
 
@@ -2547,6 +2570,7 @@ ${renderLiveMultiBar(m)}
             m.game.type === 'skyjo' ? renderSkyjoPanel(m) :
             m.game.type === 'carcassonne' ? renderCarcassonnePanel(m) :
             m.game.type === 'skullking' ? renderSkullKingPanel(m) :
+m.game.type === 'uno' ? renderUnoPanel(m) :
             renderCustomGamePanel(m)}
 
           ${m.game.type === 'carcassonne' ? renderCarcassonneLog(m) : renderHistoryTable(m)}
@@ -2760,6 +2784,12 @@ ${renderLiveMultiBar(m)}
                         }">💥 Bust (0 pt)</button>
                         <button onclick="resetFlip7Player('${p.id}')" class="px-3 py-2 rounded-xl bg-slate-200 text-slate-600 text-xs font-bold">↺ Effacer</button>
                       </div>
+
+                      ${cloud.status === 'connected' && state.myLivePlayerId === p.id ? `
+                        <button type="button" onclick="pushMyLiveEntry('${p.id}')" class="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-sm transition">
+                          📡 Envoyer mon score (+${calc.total} pts) à la table
+                        </button>
+                      ` : ''}
                     </div>
                   ` : ''}
                 </div>
@@ -2820,8 +2850,9 @@ ${renderLiveMultiBar(m)}
       });
       m.rounds.push({ number: m.rounds.length + 1, scores, meta: { busts, flip7s } });
       m.flip7Draft = initFlip7Draft(m.players);
-      m.flip7ExpandedPid = m.players[0]?.id || null;
-      if (m.liveReady) m.liveReady = {};
+      m.flip7ExpandedPid = (state.myLivePlayerId && state.myLivePlayerId !== 'all') ? state.myLivePlayerId : (m.players[0]?.id || null);
+      if (checkAutoFinishMatch()) return;
+if (m.liveReady) m.liveReady = {};
       saveState();
       publishLiveMatchMeta('active');
       render();
@@ -2977,242 +3008,114 @@ ${renderLiveMultiBar(m)}
         meta: { finisherId: m.skyjoDraft.finisherId, doubled: analysis.shouldDouble }
       });
       m.skyjoDraft = initSkyjoDraft(m.players);
-      if (m.liveReady) m.liveReady = {};
+if (checkAutoFinishMatch()) return;      
+if (m.liveReady) m.liveReady = {};
       saveState();
       publishLiveMatchMeta('active');
       render();
       showToast(`Manche ${m.rounds.length} enregistrée !`, 'success');
     }
 
-    // ---------- 8C-BIS. CARCASSONNE (EN COURS DE PARTIE + DÉCOMPTE FINAL) ----------
+    // ---------- 8C-BIS. CARCASSONNE (CLASSEMENT DIRECT SANS POINTS) ----------
     function renderCarcassonnePanel(m) {
-      if (!m.carcassonneDraft) m.carcassonneDraft = initCarcassonneDraft(m.players);
-      const d = m.carcassonneDraft;
-      const activePlayer = m.players.find(p => p.id === d.activePid) || m.players[0];
-      const totals = getMatchTotals(m);
-      const cityPts = (d.cityTiles * 2) + (d.cityShields * 2);
-      const finalSubTotal = d.finalRoadTiles + d.finalCityTiles + d.finalCityShields + d.finalAbbeyTiles + (d.finalFieldCities * 3);
+      if (!m.carcassonneDraft || !Array.isArray(m.carcassonneDraft.order)) {
+        m.carcassonneDraft = initCarcassonneDraft(m.players);
+      }
+      const order = m.carcassonneDraft.order;
 
       return `
         <div class="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-4">
-          <div class="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-2xl">
-            <button onclick="setCarcMode('play')" class="py-2.5 rounded-xl text-xs font-extrabold transition ${
-              d.mode === 'play' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
-            }">🏰 En cours de partie</button>
-            <button onclick="setCarcMode('final')" class="py-2.5 rounded-xl text-xs font-extrabold transition ${
-              d.mode === 'final' ? 'bg-white text-amber-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
-            }">🌾 Décompte final</button>
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 class="text-base font-extrabold text-slate-900">Classement final — Carcassonne</h3>
+              <p class="text-xs font-semibold text-slate-500">Ordonnez les joueurs du 1er au dernier avec les flèches.</p>
+            </div>
+            <span class="text-xs font-extrabold px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-700">🏰 Sans points</span>
           </div>
 
-          <div>
-            <p class="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 mb-2">Joueur qui marque</p>
-            <div class="flex flex-wrap gap-2">
-              ${m.players.map(p => {
-                const isSel = p.id === activePlayer.id;
-                return `
-                  <button onclick="setCarcPlayer('${p.id}')" class="flex items-center gap-2 px-3 py-2 rounded-2xl border-2 transition ${
-                    isSel ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }">
-                    ${renderAvatar(p, 'w-7 h-7 text-[10px]')}
-                    <span class="text-xs font-extrabold">${escapeHtml(p.name)}</span>
-                    <span class="text-xs font-black px-1.5 py-0.5 rounded-lg ${isSel ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'}">${totals[p.id]}</span>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          </div>
-
-          ${d.mode === 'play' ? `
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                <div class="flex items-center justify-between">
-                  <span class="text-xs font-extrabold text-slate-800">🛤️ Route terminée</span>
-                  <span class="text-xs font-black text-emerald-600">+${d.roadTiles} pts</span>
-                </div>
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11px] font-bold text-slate-500">Tuiles (1 pt/u)</span>
-                  <div class="flex items-center gap-1.5">
-                    <button onclick="stepCarc('roadTiles', -1, 1)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">−</button>
-                    <span class="w-7 text-center font-black text-sm">${d.roadTiles}</span>
-                    <button onclick="stepCarc('roadTiles', 1, 1)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">+</button>
+          <div class="space-y-2.5">
+            ${order.map((pid, idx) => {
+              const p = m.players.find(x => x.id === pid);
+              if (!p) return '';
+              const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+              return `
+                <div class="flex items-center justify-between gap-3 p-3.5 rounded-2xl border-2 transition ${
+                  idx === 0 ? 'border-amber-300 bg-amber-50/50' : 'border-slate-100 bg-slate-50/70'
+                }">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <span class="w-8 text-center text-lg font-black shrink-0">${medal}</span>
+                    ${renderAvatar(p, 'w-10 h-10 text-xs')}
+                    <span class="font-extrabold text-sm text-slate-900 truncate">${escapeHtml(p.name)}</span>
                   </div>
-                </div>
-                <button onclick="addCarcAction('road')" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">Ajouter +${d.roadTiles} pts</button>
-              </div>
-
-              <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                <div class="flex items-center justify-between">
-                  <span class="text-xs font-extrabold text-slate-800">🏰 Ville terminée</span>
-                  <span class="text-xs font-black text-indigo-600">+${cityPts} pts</span>
-                </div>
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11px] font-bold text-slate-500">Tuiles (2 pts/u)</span>
-                  <div class="flex items-center gap-1.5">
-                    <button onclick="stepCarc('cityTiles', -1, 2)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">−</button>
-                    <span class="w-7 text-center font-black text-sm">${d.cityTiles}</span>
-                    <button onclick="stepCarc('cityTiles', 1, 2)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">+</button>
-                  </div>
-                </div>
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11px] font-bold text-slate-500">Blasons (2 pts/u)</span>
-                  <div class="flex items-center gap-1.5">
-                    <button onclick="stepCarc('cityShields', -1, 0)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">−</button>
-                    <span class="w-7 text-center font-black text-sm">${d.cityShields}</span>
-                    <button onclick="stepCarc('cityShields', 1, 0)" class="w-8 h-8 rounded-xl bg-white border border-slate-200 font-black">+</button>
-                  </div>
-                </div>
-                <button onclick="addCarcAction('city')" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition">Ajouter +${cityPts} pts</button>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button onclick="addCarcAction('abbey')" class="py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-105 text-white font-extrabold text-sm shadow-sm transition flex items-center justify-center gap-2">
-                <span>⛪</span> Abbaye terminée (+9 pts)
-              </button>
-              <div class="flex items-center gap-1.5">
-                ${[1, 2, 4, 6, 9].map(v => `
-                  <button onclick="addCarcQuick(${v})" class="flex-1 py-3 rounded-xl bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 font-black text-xs text-slate-700 transition">+${v}</button>
-                `).join('')}
-              </div>
-            </div>
-
-            <div class="flex gap-2">
-              <input type="text" value="${escapeHtml(d.customLabel)}" oninput="setCarcField('customLabel', this.value)" placeholder="Libellé (ex: Jardin, Auberge...)" class="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-bold outline-none focus:border-emerald-500" />
-              <input type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(d.customPts)}" oninput="setCarcCustomPts(this)" placeholder="Pts" class="w-20 px-2.5 py-2.5 rounded-xl border border-slate-200 text-center text-xs font-black outline-none focus:border-emerald-500" />
-              <button onclick="addCarcAction('custom')" class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold shrink-0">Ajouter</button>
-            </div>
-          ` : `
-            <div class="space-y-2.5 bg-amber-50/50 border border-amber-200 rounded-2xl p-4">
-              <p class="text-xs font-extrabold text-amber-900">Décompte final pour ${escapeHtml(activePlayer.name)}</p>
-              ${[
-                { key: 'finalRoadTiles', label: '🛤️ Routes incomplètes (1 pt / tuile)', mult: 1, max: 50 },
-                { key: 'finalCityTiles', label: '🏰 Villes incomplètes — tuiles (1 pt / u)', mult: 1, max: 50 },
-                { key: 'finalCityShields', label: '🛡️ Villes incomplètes — blasons (1 pt / u)', mult: 1, max: 20 },
-                { key: 'finalAbbeyTiles', label: '⛪ Abbayes incomplètes (1 à 8 tuiles)', mult: 1, max: 8 },
-                { key: 'finalFieldCities', label: '🌾 Prés / Paysans (villes terminées × 3 pts)', mult: 3, max: 30 }
-              ].map(row => `
-                <div class="flex items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-amber-100">
-                  <span class="text-xs font-bold text-slate-700">${row.label}</span>
                   <div class="flex items-center gap-1.5 shrink-0">
-                    <button onclick="stepCarc('${row.key}', -1, 0, ${row.max})" class="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 font-black">−</button>
-                    <span class="w-7 text-center font-black text-sm">${d[row.key]}</span>
-                    <button onclick="stepCarc('${row.key}', 1, 0, ${row.max})" class="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 font-black">+</button>
-                    <span class="w-12 text-right text-xs font-black text-amber-700">+${d[row.key] * row.mult}</span>
+                    <button type="button" onclick="moveCarcRank(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} class="w-10 h-10 rounded-xl border border-slate-200 font-black text-sm transition ${
+                      idx === 0 ? 'bg-slate-100 text-slate-300 cursor-not-allowed' : 'bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-600'
+                    }">▲</button>
+                    <button type="button" onclick="moveCarcRank(${idx}, 1)" ${idx === order.length - 1 ? 'disabled' : ''} class="w-10 h-10 rounded-xl border border-slate-200 font-black text-sm transition ${
+                      idx === order.length - 1 ? 'bg-slate-100 text-slate-300 cursor-not-allowed' : 'bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-600'
+                    }">▼</button>
                   </div>
                 </div>
-              `).join('')}
-
-              <div class="pt-2 flex items-center justify-between gap-3">
-                <div>
-                  <p class="text-[11px] font-bold text-slate-500">Sous-total décompte final</p>
-                  <p class="text-2xl font-black text-amber-700">+${finalSubTotal} pts</p>
-                </div>
-                <button onclick="submitCarcFinal()" ${finalSubTotal <= 0 ? 'disabled' : ''} class="px-5 py-3 rounded-2xl font-extrabold text-xs shadow-sm transition ${
-                  finalSubTotal > 0 ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                }">Valider le décompte de ${escapeHtml(activePlayer.name)}</button>
-              </div>
-            </div>
-          `}
-        </div>
-      `;
-    }
-
-    function setCarcMode(mode) { state.activeMatch.carcassonneDraft.mode = mode; saveState(); render(); }
-    function setCarcPlayer(pid) { state.activeMatch.carcassonneDraft.activePid = pid; saveState(); render(); }
-    function setCarcField(key, val) { state.activeMatch.carcassonneDraft[key] = val; saveState(); }
-    function setCarcCustomPts(el) {
-      const cleaned = String(el.value || '').replace(/[^0-9]/g, '');
-      if (el.value !== cleaned) el.value = cleaned;
-      state.activeMatch.carcassonneDraft.customPts = cleaned;
-      saveState();
-    }
-    function stepCarc(key, delta, min = 0, max = 99) {
-      const d = state.activeMatch.carcassonneDraft;
-      d[key] = Math.min(max, Math.max(min, (Number(d[key]) || 0) + delta));
-      saveState(); render();
-    }
-
-    function pushCarcEntry(pid, pts, label, category, fieldPts = 0) {
-      const m = state.activeMatch;
-      const p = m.players.find(x => x.id === pid);
-      if (!p || pts <= 0) return;
-      const scores = {};
-      m.players.forEach(pl => { scores[pl.id] = pl.id === pid ? pts : 0; });
-      m.rounds.push({
-        number: m.rounds.length + 1,
-        scores,
-        meta: { playerId: pid, playerName: p.name, label, category, points: pts, fieldPts }
-      });
-      if (m.liveReady) m.liveReady = {};
-      saveState();
-      publishLiveMatchMeta('active');
-      render();
-      showToast(`${p.name} : +${pts} pts (${label})`, 'success');
-    }
-
-    function addCarcAction(type) {
-      const d = state.activeMatch.carcassonneDraft;
-      const pid = d.activePid;
-      if (type === 'road') {
-        pushCarcEntry(pid, d.roadTiles, `Route terminée (${d.roadTiles} tuile${d.roadTiles > 1 ? 's' : ''})`, 'road');
-        d.roadTiles = 2;
-      } else if (type === 'city') {
-        const pts = d.cityTiles * 2 + d.cityShields * 2;
-        const sh = d.cityShields > 0 ? `, ${d.cityShields} blason${d.cityShields > 1 ? 's' : ''}` : '';
-        pushCarcEntry(pid, pts, `Ville terminée (${d.cityTiles} tuiles${sh})`, 'city');
-        d.cityTiles = 2; d.cityShields = 0;
-      } else if (type === 'abbey') {
-        pushCarcEntry(pid, 9, 'Abbaye terminée', 'abbey');
-      } else if (type === 'custom') {
-        const pts = parseInt(d.customPts, 10) || 0;
-        if (pts <= 0) { showToast('Indiquez un nombre de points > 0.', 'warning'); return; }
-        pushCarcEntry(pid, pts, d.customLabel.trim() || 'Bonus / Extension', 'custom');
-        d.customPts = ''; d.customLabel = '';
-      }
-      saveState(); render();
-    }
-
-    function addCarcQuick(pts) {
-      pushCarcEntry(state.activeMatch.carcassonneDraft.activePid, pts, 'Ajout rapide', 'quick');
-    }
-
-    function submitCarcFinal() {
-      const d = state.activeMatch.carcassonneDraft;
-      const fieldPts = d.finalFieldCities * 3;
-      const total = d.finalRoadTiles + d.finalCityTiles + d.finalCityShields + d.finalAbbeyTiles + fieldPts;
-      if (total <= 0) return;
-      const parts = [];
-      if (d.finalRoadTiles > 0) parts.push(`Routes +${d.finalRoadTiles}`);
-      if (d.finalCityTiles + d.finalCityShields > 0) parts.push(`Villes +${d.finalCityTiles + d.finalCityShields}`);
-      if (d.finalAbbeyTiles > 0) parts.push(`Abbaye +${d.finalAbbeyTiles}`);
-      if (fieldPts > 0) parts.push(`Paysans (${d.finalFieldCities} villes) +${fieldPts}`);
-      pushCarcEntry(d.activePid, total, `Décompte final : ${parts.join(', ')}`, 'final', fieldPts);
-      d.finalRoadTiles = 0; d.finalCityTiles = 0; d.finalCityShields = 0; d.finalAbbeyTiles = 0; d.finalFieldCities = 0;
-      saveState(); render();
-    }
-
-    function renderCarcassonneLog(m) {
-      if (m.rounds.length === 0) return '';
-      return `
-        <div class="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-2.5">
-          <h3 class="text-sm font-extrabold uppercase tracking-wider text-slate-400">Journal des points (${m.rounds.length})</h3>
-          <div class="space-y-1.5">
-            ${[...m.rounds].map((r, realIdx) => ({ r, realIdx })).reverse().map(({ r, realIdx }) => `
-              <div class="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-slate-50 border border-slate-100 text-xs">
-                <div class="min-w-0">
-                  <span class="font-extrabold text-slate-900">${escapeHtml(r.meta?.playerName || '')}</span>
-                  <span class="text-slate-500"> — ${escapeHtml(r.meta?.label || 'Points')}</span>
-                </div>
-                <div class="flex items-center gap-2 shrink-0">
-                  <span class="font-black text-emerald-700">+${r.meta?.points ?? 0} pts</span>
-                  <button onclick="deleteRound(${realIdx})" title="Annuler" class="w-7 h-7 rounded-lg bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200 text-xs">🗑️</button>
-                </div>
-              </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
+
+          <button type="button" onclick="submitCarcassonneRanking()" class="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-105 text-white font-extrabold text-sm shadow-md shadow-emerald-200 transition">
+            🏁 Valider le classement et terminer la partie
+          </button>
         </div>
       `;
     }
+
+    function moveCarcRank(idx, delta) {
+      const order = state.activeMatch.carcassonneDraft.order;
+      const target = idx + delta;
+      if (target < 0 || target >= order.length) return;
+      [order[idx], order[target]] = [order[target], order[idx]];
+      saveState();
+      render();
+    }
+
+    function submitCarcassonneRanking() {
+      const m = state.activeMatch;
+      if (!m) return;
+      const order = m.carcassonneDraft?.order || m.players.map(p => p.id);
+
+      const matchRecord = {
+        id: generateId('mt'),
+        date: Date.now(),
+        gameId: m.game.id,
+        gameName: m.game.name,
+        gameType: 'carcassonne',
+        winRule: 'highest',
+        roundsCount: 1,
+        rounds: [],
+        extraMeta: { qwirkles: {}, busts: {}, flip7s: {}, skyjoDoubles: {}, carcFields: {}, skExactBids: {}, skBonuses: {} },
+        results: order.map((pid, idx) => {
+          const p = m.players.find(x => x.id === pid) || { id: pid, name: '?', color: 'indigo', photo: null };
+          return {
+            playerId: p.id,
+            name: p.name,
+            color: p.color,
+            photo: p.photo || null,
+            photoPos: p.photoPos || { x: 50, y: 50, zoom: 1 },
+            score: 0,
+            rank: idx + 1
+          };
+        })
+      };
+
+      state.matches.unshift(matchRecord);
+      clearLiveMatch('finished', matchRecord);
+      state.activeMatch = null;
+      saveState();
+      cloudUpsert('st_matches', matchRecord.id, matchRecord);
+      launchConfetti();
+      openVictoryPodiumModal(matchRecord);
+      render();
+    }
+
+    function renderCarcassonneLog() { return ''; }
 // ---------- 8C-TER. SKULL KING (10 MANCHES, PARIS, PLIS & BONUS OFFICIELS) ----------
     function computeSkullKingPlayer(entry, roundNum) {
       const bid = Number(entry?.bid) || 0;
@@ -3371,11 +3274,52 @@ ${renderLiveMultiBar(m)}
       });
       m.rounds.push({ number: roundNum, scores, meta: { exactPids, bonuses } });
       m.skullKingDraft = initSkullKingDraft(m.players);
-      if (m.liveReady) m.liveReady = {};
+     if (checkAutoFinishMatch()) return;
+ if (m.liveReady) m.liveReady = {};
       saveState();
       if (typeof publishLiveMatchMeta === 'function') publishLiveMatchMeta();
       render();
       showToast(`Manche ${roundNum} enregistrée !`, 'success');
+    }
+// ---------- 8C-QUATER. UNO (1 CLIC = 1 MANCHE GAGNÉE) ----------
+    function renderUnoPanel(m) {
+      return `
+        <div class="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-4">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 class="text-base font-extrabold text-slate-900">Manche ${m.rounds.length + 1} — Uno</h3>
+              <p class="text-xs font-semibold text-slate-500">Qui a vidé sa main en premier ?</p>
+            </div>
+            <span class="text-xs font-extrabold px-2.5 py-1 rounded-xl bg-rose-50 text-rose-700">🃏 +1 par manche</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            ${m.players.map(p => `
+              <button type="button" onclick="submitUnoRound('${p.id}')" class="flex items-center justify-between gap-3 p-3.5 rounded-2xl border-2 border-slate-100 bg-slate-50/80 hover:border-rose-400 hover:bg-rose-50/40 active:scale-[0.98] transition text-left">
+                <div class="flex items-center gap-3 min-w-0">
+                  ${renderAvatar(p, 'w-10 h-10 text-xs')}
+                  <span class="font-extrabold text-sm text-slate-900 truncate">${escapeHtml(p.name)}</span>
+                </div>
+                <span class="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-black text-xs shrink-0">+1 🏆</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function submitUnoRound(winnerPid) {
+      const m = state.activeMatch;
+      if (!m) return;
+      const scores = {};
+      m.players.forEach(p => { scores[p.id] = p.id === winnerPid ? 1 : 0; });
+      m.rounds.push({ number: m.rounds.length + 1, scores, meta: { winnerPid } });
+      if (m.liveReady) m.liveReady = {};
+      saveState();
+      publishLiveMatchMeta('active');
+      render();
+      const winner = m.players.find(p => p.id === winnerPid);
+      showToast(`Manche ${m.rounds.length} : +1 pour ${winner?.name || 'le gagnant'} !`, 'success');
     }
     // ---------- 8D. JEUX PERSONNALISÉS (SAISIE MULTI-CHIFFRES FLUIDE) ----------
     function renderCustomGamePanel(m) {
@@ -3455,7 +3399,8 @@ ${renderLiveMultiBar(m)}
         scores[p.id] = v;
       });
       m.rounds.push({ number: m.rounds.length + 1, scores, meta: {} });
-      m.customDraft = initCustomDraft(m.players);
+      if (checkAutoFinishMatch()) return;
+m.customDraft = initCustomDraft(m.players);
       if (m.liveReady) m.liveReady = {};
       saveState();
       publishLiveMatchMeta('active');
@@ -3556,7 +3501,19 @@ return out;
     }
 
     function toggleMatchRules() { state.activeMatch.showRules = !state.activeMatch.showRules; render(); }
-
+function checkAutoFinishMatch() {
+      const m = state.activeMatch;
+      if (!m) return false;
+      const target = m.game.targetScore || 0;
+      const ranking = getSortedRanking(m);
+      const reachedTarget = target > 0 && ranking.some(r => r.score >= target);
+      const reachedSkullKingEnd = m.game.type === 'skullking' && m.rounds.length >= 10;
+      if (reachedTarget || reachedSkullKingEnd) {
+        finishAndSaveMatch();
+        return true;
+      }
+      return false;
+    }
     function finishAndSaveMatch() {
       const m = state.activeMatch;
       if (!m) return;
@@ -3618,7 +3575,7 @@ return out;
       };
 
       state.matches.unshift(matchRecord);
-      clearLiveMatch('finished');
+      clearLiveMatch('finished', matchRecord)
       state.activeMatch = null;
       saveState();
       cloudUpsert('st_matches', matchRecord.id, matchRecord);
