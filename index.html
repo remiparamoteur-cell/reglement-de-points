@@ -790,7 +790,7 @@ await pullLiveRoom();
       const t = m.game.type;
       if (t === 'qwirkle') return m.qwirkleDraft?.[pid] || { points: 0, qwirkleCount: 0, endBonus: false };
       if (t === 'flip7') return m.flip7Draft?.[pid] || { cards: [], x2: false, mods: [], bust: false, manualMode: false, directScore: '' };
-      if (t === 'skyjo') return { score: m.skyjoDraft?.scores?.[pid] ?? '', isFinisher: m.skyjoDraft?.finisherId === pid };
+      if (t === 'skyjo') return { entry: m.skyjoDraft?.entries?.[pid] || { cards: [], manualMode: false, directScore: '' }, isFinisher: m.skyjoDraft?.finisherId === pid };
       if (t === 'skullking') return m.skullKingDraft?.[pid] || { bid: 0, won: 0, bonus: 0 };
       return { score: m.customDraft?.scores?.[pid] ?? '' };
     }
@@ -801,9 +801,10 @@ await pullLiveRoom();
       if (t === 'qwirkle' && m.qwirkleDraft) m.qwirkleDraft[pid] = { ...slice };
       else if (t === 'flip7' && m.flip7Draft) m.flip7Draft[pid] = { ...slice };
       else if (t === 'skyjo' && m.skyjoDraft) {
-        m.skyjoDraft.scores[pid] = slice.score ?? '';
+        if (!m.skyjoDraft.entries) m.skyjoDraft.entries = {};
+        m.skyjoDraft.entries[pid] = slice.entry ? { ...slice.entry } : { cards: [], manualMode: false, directScore: '' };
         if (slice.isFinisher) m.skyjoDraft.finisherId = pid;
-      } else if (t === 'skullking' && m.skullKingDraft) {
+            } else if (t === 'skullking' && m.skullKingDraft) {
         m.skullKingDraft[pid] = { ...slice };
       } else if (m.customDraft) {
         m.customDraft.scores[pid] = slice.score ?? '';
@@ -960,6 +961,10 @@ m.flip7ExpandedPid = (state.myLivePlayerId && state.myLivePlayerId !== 'all') ? 
         state.activeMatch.flip7ExpandedPid = pid !== 'all' ? pid : (state.activeMatch.players[0]?.id || null);
         saveState();
       }
+if (state.activeMatch?.game?.type === 'skyjo' && state.activeMatch.skyjoDraft) {
+        state.activeMatch.skyjoDraft.expandedPid = pid !== 'all' ? pid : (state.activeMatch.players[0]?.id || null);
+        saveState();
+      }
       if (state.activeMatch?.game?.type === 'carcassonne' && pid !== 'all') {
         state.activeMatch.carcassonneDraft.activePid = pid;
         saveState();
@@ -1030,7 +1035,7 @@ m.flip7ExpandedPid = (state.myLivePlayerId && state.myLivePlayerId !== 'all') ? 
             }).join('')}
           </div>
 
-          ${!isCarc && m.game.type !== 'flip7' && myPlayer ? `
+          ${!isCarc && m.game.type !== 'flip7' && m.game.type !== 'skyjo' && myPlayer ? `
             <button type="button" onclick="pushMyLiveEntry('${myPlayer.id}')" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-sm transition">
               📡 Envoyer le score de ${escapeHtml(myPlayer.name)} à la table
             </button>
@@ -2426,9 +2431,13 @@ if (game.type === 'uno') {
     }
 
     function initSkyjoDraft(players) {
-      const scores = {};
-      players.forEach(p => { scores[p.id] = ''; });
-      return { finisherId: players[0]?.id || null, scores };
+      const entries = {};
+      players.forEach(p => { entries[p.id] = { cards: [], manualMode: false, directScore: '' }; });
+      return {
+        finisherId: players[0]?.id || null,
+        expandedPid: (state.myLivePlayerId && state.myLivePlayerId !== 'all') ? state.myLivePlayerId : (players[0]?.id || null),
+        entries
+      };
     }
 
     function initCustomDraft(players) {
@@ -2859,17 +2868,49 @@ if (m.liveReady) m.liveReady = {};
       showToast(`Manche ${m.rounds.length} enregistrée !`, 'success');
     }
 
-    // ---------- 8C. SKYJO (SAISIE MULTI-CHIFFRES FLUIDE + DOUBLEMENT OFFICIEL EN PLACE) ----------
+    // ---------- 8C. SKYJO (SÉLECTION DE CARTES + EXTENSION -4 / +13 / +20 + DOUBLEMENT) ----------
+    const SKYJO_CARDS = [-4, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 20];
+
+    function getSkyjoCardStyle(val) {
+      if (val === 20) return 'bg-purple-600 text-white border-purple-700 hover:bg-purple-700';
+      if (val <= -1) return 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700';
+      if (val === 0) return 'bg-sky-200 text-sky-900 border-sky-300 hover:bg-sky-300';
+      if (val <= 4) return 'bg-emerald-500 text-white border-emerald-600 hover:bg-emerald-600';
+      if (val <= 8) return 'bg-amber-400 text-amber-950 border-amber-500 hover:bg-amber-500';
+      return 'bg-rose-500 text-white border-rose-600 hover:bg-rose-600';
+    }
+
+    function computeSkyjoEntry(entry) {
+      if (!entry) return { total: null, filled: false, summary: 'Sélectionnez vos cartes' };
+      if (entry.manualMode) {
+        const raw = entry.directScore;
+        if (raw === '' || raw === '-' || isNaN(Number(raw))) {
+          return { total: null, filled: false, summary: 'Saisie manuelle...' };
+        }
+        const v = parseInt(raw, 10);
+        return { total: v, filled: true, summary: `Saisie manuelle : ${v} pts` };
+      }
+      const cards = Array.isArray(entry.cards) ? entry.cards : [];
+      if (cards.length === 0) {
+        return { total: 0, filled: true, summary: 'Aucune carte (0 pt)' };
+      }
+      const total = cards.reduce((a, b) => a + b, 0);
+      const preview = cards.map(c => (c === 20 ? '+20' : c)).join(' • ');
+      return { total, filled: true, summary: `${cards.length} carte${cards.length > 1 ? 's' : ''} : ${preview}` };
+    }
+
     function analyzeSkyjoRound(m) {
+      if (!m.skyjoDraft || !m.skyjoDraft.entries) m.skyjoDraft = initSkyjoDraft(m.players);
       const d = m.skyjoDraft;
       const parsed = {};
       let allFilled = true;
       m.players.forEach(p => {
-        const raw = d.scores[p.id];
-        if (raw === '' || raw === '-' || isNaN(Number(raw))) {
-          allFilled = false; parsed[p.id] = null;
+        const calc = computeSkyjoEntry(d.entries[p.id]);
+        if (!calc.filled || calc.total === null) {
+          allFilled = false;
+          parsed[p.id] = null;
         } else {
-          parsed[p.id] = parseInt(raw, 10);
+          parsed[p.id] = calc.total;
         }
       });
       let shouldDouble = false;
@@ -2914,13 +2955,21 @@ if (m.liveReady) m.liveReady = {};
       if (alertsEl) alertsEl.innerHTML = renderSkyjoAlertsHtml(m, analysis);
       m.players.forEach(p => {
         const badge = document.getElementById(`skyjo-double-badge-${p.id}`);
-        if (!badge) return;
-        const isDoubled = m.skyjoDraft.finisherId === p.id && analysis.shouldDouble;
-        badge.classList.toggle('hidden', !isDoubled);
+        if (badge) {
+          const isDoubled = m.skyjoDraft.finisherId === p.id && analysis.shouldDouble;
+          badge.classList.toggle('hidden', !isDoubled);
+        }
+        const entry = m.skyjoDraft.entries[p.id];
+        const calc = computeSkyjoEntry(entry);
+        const subEl = document.getElementById(`skyjo-summary-${p.id}`);
+        const totEl = document.getElementById(`skyjo-total-${p.id}`);
+        if (subEl) subEl.textContent = calc.summary;
+        if (totEl) totEl.textContent = calc.total === null ? '—' : (calc.total > 0 ? `+${calc.total}` : `${calc.total}`);
       });
     }
 
     function renderSkyjoPanel(m) {
+      if (!m.skyjoDraft || !m.skyjoDraft.entries) m.skyjoDraft = initSkyjoDraft(m.players);
       const d = m.skyjoDraft;
       const analysis = analyzeSkyjoRound(m);
 
@@ -2928,36 +2977,92 @@ if (m.liveReady) m.liveReady = {};
         <div class="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-4">
           <div class="flex items-center justify-between flex-wrap gap-2">
             <h3 class="text-base font-extrabold text-slate-900">Manche ${m.rounds.length + 1} — Skyjo</h3>
-            <span class="text-xs font-bold text-sky-600">Qui a fini la manche en premier ? 🏁</span>
+            <span class="text-xs font-bold text-sky-600">Fin à 100 pts • Score le plus bas gagne</span>
           </div>
 
           <div id="skyjo-alerts">${renderSkyjoAlertsHtml(m, analysis)}</div>
 
           <div class="space-y-2.5">
             ${m.players.map(p => {
+              const entry = d.entries[p.id] || { cards: [], manualMode: false, directScore: '' };
+              const calc = computeSkyjoEntry(entry);
               const isFinisher = d.finisherId === p.id;
-              const val = d.scores[p.id];
               const isDoubled = isFinisher && analysis.shouldDouble;
+              const expanded = d.expandedPid === p.id;
+              const counts = {};
+              (entry.cards || []).forEach(v => { counts[v] = (counts[v] || 0) + 1; });
+
               return `
-                <div class="flex items-center justify-between gap-3 p-3 rounded-2xl border-2 transition ${
-                  isFinisher ? 'border-sky-400 bg-sky-50/40' : 'border-slate-100 bg-slate-50/60'
+                <div class="rounded-2xl border-2 transition overflow-hidden ${
+                  expanded ? 'border-sky-400 bg-sky-50/25' : isFinisher ? 'border-sky-200 bg-sky-50/10' : 'border-slate-100 bg-slate-50/60'
                 }">
-                  <div class="flex items-center gap-2.5 min-w-0">
-                    ${renderAvatar(p, 'w-9 h-9 text-xs')}
-                    <div class="min-w-0">
-                      <p class="font-extrabold text-sm text-slate-900 truncate">${escapeHtml(p.name)}</p>
-                      <button onclick="setSkyjoFinisher('${p.id}')" class="mt-0.5 text-[11px] font-bold px-2.5 py-0.5 rounded-lg transition ${
-                        isFinisher ? 'bg-sky-600 text-white' : 'bg-slate-200/80 text-slate-500 hover:bg-slate-200'
-                      }">${isFinisher ? '🏁 A fini en 1er' : 'A fini en 1er ?'}</button>
+                  <div onclick="toggleSkyjoPlayer('${p.id}')" class="p-3.5 flex items-center justify-between cursor-pointer gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      ${renderAvatar(p, 'w-9 h-9 text-xs')}
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                          <p class="font-extrabold text-sm text-slate-900 truncate">${escapeHtml(p.name)}</p>
+                          <button type="button" onclick="event.stopPropagation(); setSkyjoFinisher('${p.id}')" class="text-[10px] font-extrabold px-2 py-0.5 rounded-lg transition ${
+                            isFinisher ? 'bg-sky-600 text-white' : 'bg-slate-200/80 text-slate-500 hover:bg-slate-200'
+                          }">${isFinisher ? '🏁 A fini en 1er' : 'Fini 1er ?'}</button>
+                        </div>
+                        <p id="skyjo-summary-${p.id}" class="text-[11px] font-bold text-slate-500 truncate mt-0.5">${escapeHtml(calc.summary)}</p>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span id="skyjo-double-badge-${p.id}" class="${isDoubled ? '' : 'hidden'} px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black">×2</span>
+                      <span id="skyjo-total-${p.id}" class="text-lg font-black ${calc.total !== null && calc.total < 0 ? 'text-emerald-600' : 'text-slate-900'}">
+                        ${calc.total === null ? '—' : (calc.total > 0 ? `+${calc.total}` : calc.total)}
+                      </span>
+                      <span class="text-xs text-slate-400">${expanded ? '▲' : '▼'}</span>
                     </div>
                   </div>
-                  <div class="flex items-center gap-1.5">
-                    <button type="button" onclick="toggleSkyjoSign('${p.id}')" class="w-10 h-11 rounded-xl bg-slate-200 hover:bg-slate-300 font-black text-slate-700 text-sm transition">+/-</button>
-                    <div class="relative">
-                      <input id="skyjo-input-${p.id}" type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(val)}" placeholder="0" oninput="setSkyjoScore('${p.id}', this)" class="w-20 h-11 px-3 rounded-xl border border-slate-200 bg-white text-center font-black text-base outline-none focus:border-sky-500" />
-                      <span id="skyjo-double-badge-${p.id}" class="${isDoubled ? '' : 'hidden'} absolute -top-2.5 -right-2 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black shadow-sm">×2</span>
+
+                  ${expanded ? `
+                    <div class="px-3.5 pb-4 pt-2 space-y-3 border-t border-sky-100">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-extrabold uppercase text-slate-400">${entry.manualMode ? 'Saisie manuelle' : 'Touchez vos cartes restantes (extension incluse)'}</span>
+                        <button type="button" onclick="toggleSkyjoManual('${p.id}')" class="text-[11px] font-extrabold text-indigo-600 hover:underline">
+                          ${entry.manualMode ? '← Revenir aux cartes' : '⌨️ Saisie manuelle'}
+                        </button>
+                      </div>
+
+                      ${entry.manualMode ? `
+                        <div class="flex items-center gap-2">
+                          <button type="button" onclick="toggleSkyjoSign('${p.id}')" class="w-12 h-11 rounded-xl bg-slate-200 hover:bg-slate-300 font-black text-slate-700 text-sm">+/-</button>
+                          <input id="skyjo-input-${p.id}" type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(entry.directScore)}" placeholder="Score de la manche" oninput="setSkyjoScore('${p.id}', this)" class="flex-1 h-11 px-4 rounded-xl border border-slate-200 bg-white text-center font-black text-lg outline-none focus:border-sky-500" />
+                        </div>
+                      ` : `
+                        <div class="grid grid-cols-6 gap-1.5">
+                          ${SKYJO_CARDS.map(val => {
+                            const cnt = counts[val] || 0;
+                            const label = val === 20 ? '+20' : val;
+                            return `
+                              <button type="button" onclick="addSkyjoCard('${p.id}', ${val})" class="relative py-2.5 rounded-xl border font-black text-sm shadow-sm active:scale-95 transition ${getSkyjoCardStyle(val)}">
+                                ${label}
+                                ${cnt > 0 ? `<span class="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-slate-900 text-white text-[10px] font-black flex items-center justify-center shadow">×${cnt}</span>` : ''}
+                              </button>
+                            `;
+                          }).join('')}
+                        </div>
+                      `}
+
+                      <div class="flex items-center justify-between gap-2 pt-1">
+                        ${!entry.manualMode ? `
+                          <button type="button" onclick="undoSkyjoCard('${p.id}')" ${entry.cards.length === 0 ? 'disabled' : ''} class="px-3.5 py-2 rounded-xl font-extrabold text-xs transition ${
+                            entry.cards.length === 0 ? 'bg-slate-100 text-slate-300 cursor-not-allowed' : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                          }">↶ Retirer dernière</button>
+                        ` : '<span></span>'}
+                        <button type="button" onclick="resetSkyjoPlayer('${p.id}')" class="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold">↺ Effacer</button>
+                      </div>
+
+                      ${cloud.status === 'connected' && state.myLivePlayerId === p.id ? `
+                        <button type="button" onclick="pushMyLiveEntry('${p.id}')" class="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-sm transition">
+                          📡 Envoyer mon score (${calc.total ?? 0} pts) à la table
+                        </button>
+                      ` : ''}
                     </div>
-                  </div>
+                  ` : ''}
                 </div>
               `;
             }).join('')}
@@ -2970,23 +3075,48 @@ if (m.liveReady) m.liveReady = {};
       `;
     }
 
+    function toggleSkyjoPlayer(pid) {
+      state.activeMatch.skyjoDraft.expandedPid = state.activeMatch.skyjoDraft.expandedPid === pid ? null : pid;
+      render();
+    }
     function setSkyjoFinisher(pid) { state.activeMatch.skyjoDraft.finisherId = pid; saveState(); render(); }
+    function toggleSkyjoManual(pid) {
+      const e = state.activeMatch.skyjoDraft.entries[pid];
+      e.manualMode = !e.manualMode;
+      saveState(); render();
+    }
+    function addSkyjoCard(pid, val) {
+      const e = state.activeMatch.skyjoDraft.entries[pid];
+      e.manualMode = false;
+      e.cards.push(val);
+      saveState(); render();
+    }
+    function undoSkyjoCard(pid) {
+      const e = state.activeMatch.skyjoDraft.entries[pid];
+      if (e.cards.length > 0) e.cards.pop();
+      saveState(); render();
+    }
+    function resetSkyjoPlayer(pid) {
+      state.activeMatch.skyjoDraft.entries[pid] = { cards: [], manualMode: false, directScore: '' };
+      saveState(); render();
+    }
     function setSkyjoScore(pid, el) {
       let cleaned = String(el.value || '').replace(/[^0-9-]/g, '');
       const isNeg = cleaned.startsWith('-');
       cleaned = (isNeg ? '-' : '') + cleaned.replace(/-/g, '');
       if (el.value !== cleaned) el.value = cleaned;
-      state.activeMatch.skyjoDraft.scores[pid] = cleaned;
+      state.activeMatch.skyjoDraft.entries[pid].directScore = cleaned;
       saveState();
       updateSkyjoAlertsInPlace();
     }
     function toggleSkyjoSign(pid) {
-      const cur = String(state.activeMatch.skyjoDraft.scores[pid] ?? '');
+      const e = state.activeMatch.skyjoDraft.entries[pid];
+      const cur = String(e.directScore ?? '');
       let next;
       if (cur === '' || cur === '0') next = '-';
       else if (cur.startsWith('-')) next = cur.slice(1);
       else next = '-' + cur;
-      state.activeMatch.skyjoDraft.scores[pid] = next;
+      e.directScore = next;
       const inputEl = document.getElementById(`skyjo-input-${pid}`);
       if (inputEl) inputEl.value = next;
       saveState();
@@ -3008,8 +3138,8 @@ if (m.liveReady) m.liveReady = {};
         meta: { finisherId: m.skyjoDraft.finisherId, doubled: analysis.shouldDouble }
       });
       m.skyjoDraft = initSkyjoDraft(m.players);
-if (checkAutoFinishMatch()) return;      
-if (m.liveReady) m.liveReady = {};
+      if (checkAutoFinishMatch()) return;
+      if (m.liveReady) m.liveReady = {};
       saveState();
       publishLiveMatchMeta('active');
       render();
