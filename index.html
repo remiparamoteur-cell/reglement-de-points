@@ -38,7 +38,7 @@
       background-color: #f8fafc;
       color: #0f172a;
       -webkit-tap-highlight-color: transparent;
-      overflow-x: hidden;
+      overflow-x: clip;
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
@@ -2583,26 +2583,30 @@ ${renderLiveMultiBar(m)}
             </div>
           ` : ''}
 
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            ${ranking.map(p => {
-              const medal = p.rank === 1 ? '🥇' : p.rank === 2 ? '🥈' : p.rank === 3 ? '🥉' : `#${p.rank}`;
-              const diffTarget = target > 0 ? target - p.score : null;
-              return `
-                <div class="bg-white rounded-2xl p-3 border ${p.rank === 1 && m.rounds.length > 0 ? 'border-amber-300 ring-2 ring-amber-100' : 'border-slate-200/80'} shadow-sm flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2 min-w-0">
-                    ${renderAvatar(p, 'w-9 h-9 text-xs')}
-                    <div class="min-w-0">
-                      <p class="text-xs font-extrabold text-slate-900 truncate">${escapeHtml(p.name)}</p>
-                      <p class="text-[10px] font-bold text-slate-400">
-                        ${medal}${diffTarget !== null ? (diffTarget <= 0 ? ' • 🎯 Atteint' : ` • -${diffTarget}`) : ''}
-                      </p>
+          <div class="${m.game.type === 'flip7' ? 'sticky top-16 z-20 -mx-4 px-4 py-2.5 bg-slate-50/95 backdrop-blur-md border-b border-slate-200/80 shadow-sm' : ''}">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              ${ranking.map(p => {
+                const medal = p.rank === 1 ? '🥇' : p.rank === 2 ? '🥈' : p.rank === 3 ? '🥉' : `#${p.rank}`;
+                const diffTarget = target > 0 ? target - p.score : null;
+                const isFlip7 = m.game.type === 'flip7';
+                return `
+                  <div class="bg-white rounded-2xl ${isFlip7 ? 'p-2' : 'p-3'} border ${p.rank === 1 && m.rounds.length > 0 ? 'border-amber-300 ring-2 ring-amber-100' : 'border-slate-200/80'} shadow-sm flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                      ${renderAvatar(p, isFlip7 ? 'w-7 h-7 text-[10px]' : 'w-9 h-9 text-xs')}
+                      <div class="min-w-0">
+                        <p class="text-xs font-extrabold text-slate-900 truncate">${escapeHtml(p.name)}</p>
+                        <p class="text-[10px] font-bold text-slate-400">
+                          ${medal}${diffTarget !== null ? (diffTarget <= 0 ? ' • 🎯 Atteint' : ` • -${diffTarget}`) : ''}
+                        </p>
+                      </div>
                     </div>
+                    <span class="${isFlip7 ? 'text-lg' : 'text-xl'} font-black text-slate-900">${p.score}</span>
                   </div>
-                  <span class="text-xl font-black text-slate-900">${p.score}</span>
-                </div>
-              `;
-            }).join('')}
+                `;
+              }).join('')}
+            </div>
           </div>
+                 
 
          ${m.game.type === 'qwirkle' ? renderQwirklePanel(m) :
             m.game.type === 'flip7' ? renderFlip7Panel(m) :
@@ -3851,6 +3855,7 @@ function checkAutoFinishMatch() {
       const chrono = [...filtered].sort((a, b) => (a.date || 0) - (b.date || 0));
       let globalBest = null;
       let globalWorst = null;
+let bestFlip7Round = null;
 
       chrono.forEach(m => {
         const maxRank = Math.max(...m.results.map(r => r.rank));
@@ -3892,6 +3897,18 @@ st.skExactBids += (m.extraMeta.skExactBids?.[r.playerId] || 0);
             if (!globalBest || r.score < globalBest.score) globalBest = { name: st.name, score: r.score, game: m.gameName };
             if (!globalWorst || r.score > globalWorst.score) globalWorst = { name: st.name, score: r.score, game: m.gameName };
           }
+if (m.gameType === 'flip7' && Array.isArray(m.rounds)) {
+          m.rounds.forEach(rd => {
+            Object.entries(rd.scores || {}).forEach(([pid, sc]) => {
+              const val = Number(sc) || 0;
+              if (val > 0 && (!bestFlip7Round || val > bestFlip7Round.score)) {
+                const live = getPlayerById(pid);
+                const res = m.results.find(x => x.playerId === pid);
+                bestFlip7Round = { name: live?.name || res?.name || 'Joueur', score: val, round: rd.number };
+              }
+            });
+          });
+        }
         });
       });
 
@@ -3901,7 +3918,7 @@ st.skExactBids += (m.extraMeta.skExactBids?.[r.playerId] || 0);
         avgScore: st.played > 0 ? Math.round((st.totalScore / st.played) * 10) / 10 : 0
       })).sort((a, b) => b.wins - a.wins || b.winRate - a.winRate || b.played - a.played);
 
-      return { matches: filtered, players: list, globalBest, globalWorst };
+      return { matches: filtered, players: list, globalBest, globalWorst, bestFlip7Round };
     }
 
     function renderStatsView() {
@@ -3952,7 +3969,7 @@ const pirateCaptain = topBy(p => p.skExactBids, 1);
         data.globalBest && { icon: '🚀', title: 'Record Absolu', who: data.globalBest.name, detail: `${data.globalBest.score} pts (${data.globalBest.game})`, tone: 'from-indigo-50 to-violet-50 border-indigo-200' },
         data.globalWorst && { icon: '💀', title: 'Score Catastrophe', who: data.globalWorst.name, detail: `${data.globalWorst.score} pts (${data.globalWorst.game})`, tone: 'from-rose-50 to-red-50 border-rose-200' },
         qwirkleMaster && { icon: '🔷', title: 'Maître du Qwirkle', who: qwirkleMaster.name, detail: `${qwirkleMaster.qwirkles} Qwirkle${qwirkleMaster.qwirkles > 1 ? 's' : ''} (+12)`, tone: 'from-indigo-50 to-blue-50 border-indigo-200' },
-        flip7King && { icon: '🎰', title: 'Roi du Flip 7', who: flip7King.name, detail: `${flip7King.flip7s} Flip 7 réussis`, tone: 'from-amber-50 to-yellow-50 border-amber-200' },
+        flip7King && { icon: '🎰', title: 'Roi du Flip 7', who: flip7King.name, detail: `${flip7King.flip7s} Flip 7 réussis`, tone: 'from-amber-50 to-yellow-50 border-amber-200' },data.bestFlip7Round && { icon: '⚡', title: 'Meilleure Manche Flip 7', who: data.bestFlip7Round.name, detail: `${data.bestFlip7Round.score} pts (manche ${data.bestFlip7Round.round})`, tone: 'from-yellow-50 to-amber-50 border-amber-300' },
         bustKing && { icon: '💥', title: 'Roi du Bust', who: bustKing.name, detail: `${bustKing.busts} Bust${bustKing.busts > 1 ? 's' : ''} subis`, tone: 'from-red-50 to-rose-50 border-red-200' },
         skyjoVictim && { icon: '😱', title: 'Doublé au Skyjo', who: skyjoVictim.name, detail: `Doublé ${skyjoVictim.skyjoDoubles}× au Skyjo`, tone: 'from-sky-50 to-cyan-50 border-sky-200' },
         carcLord && { icon: '🏰', title: 'Seigneur de Carcassonne', who: carcLord.name, detail: `${carcLord.carcWins} victoire${carcLord.carcWins > 1 ? 's' : ''}`, tone: 'from-emerald-50 to-teal-50 border-emerald-200' },
